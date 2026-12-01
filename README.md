@@ -131,9 +131,9 @@ cookies, or applies rate limits. Those are host or adapter responsibilities.
 | `@cred-kit/mongo-storage` | Mongoose models and adapters for users, refresh tokens, and audit logs         | `npm install @cred-kit/mongo-storage` |
 | `@cred-kit/smtp`          | SMTP (Nodemailer) and Resend email adapters                                    | `npm install @cred-kit/smtp`          |
 
-`@cred-kit/express` depends on `@cred-kit/mongo-storage` and `@cred-kit/smtp`, and declares
-`@cred-kit/core`, `cookie-parser`, `express`, `express-rate-limit`, `mongoose`, and `nodemailer` as
-peer dependencies. Install the peers in the host application.
+`@cred-kit/express` depends on `@cred-kit/core`, `@cred-kit/mongo-storage`, and `@cred-kit/smtp`,
+and declares `cookie-parser`, `express`, `express-rate-limit`, `mongoose`, and `nodemailer` as peer
+dependencies. Install the peers in the host application.
 
 Notable exports:
 
@@ -167,7 +167,7 @@ Create a project and install the adapter with its peer dependencies:
 mkdir cred-kit-app
 cd cred-kit-app
 npm init -y
-npm install @cred-kit/express @cred-kit/core express cookie-parser express-rate-limit mongoose nodemailer
+npm install @cred-kit/express express cookie-parser express-rate-limit mongoose nodemailer
 npm install -D typescript tsx @types/express @types/node
 npm pkg set type=module
 ```

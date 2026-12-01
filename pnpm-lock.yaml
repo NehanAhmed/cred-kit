@@ -188,6 +188,9 @@ importers:
 
   packages/express:
     dependencies:
+      '@cred-kit/core':
+        specifier: workspace:*
+        version: link:../core
       '@cred-kit/mongo-storage':
         specifier: workspace:*
         version: link:../mongo-storage
@@ -195,9 +198,6 @@ importers:
         specifier: workspace:*
         version: link:../smtp
     devDependencies:
-      '@cred-kit/core':
-        specifier: workspace:*
-        version: link:../core
       '@types/cookie-parser':
         specifier: ^1.4.10
         version: 1.4.10(@types/express@5.0.6)
@@ -245,10 +245,11 @@ importers:
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/mongo-storage:
-    devDependencies:
+    dependencies:
       '@cred-kit/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -275,10 +276,11 @@ importers:
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/smtp:
-    devDependencies:
+    dependencies:
       '@cred-kit/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6

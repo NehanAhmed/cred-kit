@@ -63,8 +63,10 @@
     "test": "vitest run",
     "test:watch": "vitest"
   },
+  "dependencies": {
+    "@cred-kit/core": "workspace:*"
+  },
   "peerDependencies": {
-    "@cred-kit/core": "workspace:*",
     "mongoose": "^9.11.4"
   },
   "devDependencies": {

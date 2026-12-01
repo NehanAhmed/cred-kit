@@ -67,11 +67,11 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
+    "@cred-kit/core": "workspace:*",
     "@cred-kit/mongo-storage": "workspace:*",
     "@cred-kit/smtp": "workspace:*"
   },
   "peerDependencies": {
-    "@cred-kit/core": "workspace:*",
     "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
     "express-rate-limit": "^8.5.2",

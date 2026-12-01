@@ -253,9 +253,11 @@ Requirements:
 - **Exports and packaging.** Export a factory from the package root, following
   `mongooseStorage` and `emailService`. Publish ESM (`dist/index.mjs` plus `dist/index.d.mts`),
   list `dist` and `README.md` in `files`, and set `publishConfig.access` to `public`.
-- **Peer dependencies.** Declare `@cred-kit/core` as a peer dependency and keep the driver or
-  transport library as a peer when the host should own its copy. The Mongoose adapter peers on
-  `mongoose`; the SMTP adapter peers on `nodemailer`. Do not depend on another adapter package.
+- **Dependencies.** Depend on `@cred-kit/core` at runtime — it supplies errors, audit actions, and
+  email templates, and stays in lockstep with the adapters. Keep the driver or transport library as
+  a peer when the host must own its copy: the Mongoose adapter peers on `mongoose` (a second copy
+  registers duplicate models), the SMTP adapter peers on `nodemailer`. Do not depend on another
+  adapter package.
 - **Tests.** There is no shared contract suite. Add Vitest tests that cover the adapter contract,
   including no-match behavior, atomic updates, and duplicate-key translation. For a database
   adapter, use `mongodb-memory-server` the way `@cred-kit/mongo-storage` does.
