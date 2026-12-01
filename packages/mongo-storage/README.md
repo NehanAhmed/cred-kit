@@ -5,8 +5,8 @@ MongoDB/Mongoose implementation of the storage contracts defined by
 audit logs — that implement those contracts against MongoDB.
 
 - **ESM-only**, typed, and built with `tsdown`.
-- **Zero runtime dependencies of its own**: `@cred-kit/core` and `mongoose` are peer
-  dependencies supplied by the host application.
+- **One runtime dependency**, `@cred-kit/core`, plus `mongoose` as a peer dependency
+  supplied by the host application.
 - Models are registered on a connection, not globally, so multiple connections
   (application, tests, workers) can coexist in one process.
 
@@ -38,23 +38,22 @@ audit logs — that implement those contracts against MongoDB.
 |---|---|
 | Node.js | `>=22` (declared in `engines`) |
 | Mongoose | `^9.7.0` (peer dependency) |
-| `@cred-kit/core` | Workspace peer dependency; required at runtime |
+| `@cred-kit/core` | Runtime dependency; installed automatically |
 | Module system | ESM only — there is no CommonJS build |
 
-`@cred-kit/core` is a peer dependency, not a bundled dependency. The adapters import
-runtime values from it (`DuplicateKeyError` for error translation and
-`AUDIT_ACTIONS` for the audit-log schema enum), so it must be installed by the
-host application. `mongoose` is a peer so the host supplies a single copy; two
-copies of Mongoose in one process break `instanceof` checks and plugin behavior.
+`@cred-kit/core` is a regular dependency, so installing the adapter pulls the matching core
+version. The adapters import runtime values from it (`DuplicateKeyError` for error translation and
+`AUDIT_ACTIONS` for the audit-log schema enum). `mongoose` is a peer so the host supplies a single
+copy; two copies of Mongoose in one process break `instanceof` checks and plugin behavior.
 
 ## Installation
 
 ```bash
-pnpm add @cred-kit/mongo-storage @cred-kit/core mongoose
+pnpm add @cred-kit/mongo-storage mongoose
 ```
 
 ```bash
-npm install @cred-kit/mongo-storage @cred-kit/core mongoose
+npm install @cred-kit/mongo-storage mongoose
 ```
 
 ## Quick start

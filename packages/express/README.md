@@ -65,7 +65,7 @@ What this package does not do:
 | -------------------- | --------------------------------------------- | --------------------------------------------------------- |
 | Node.js              | `>=22`                                        | `engines.node`; observed tsdown build target `node22.0.0` |
 | Express              | `^5.2.1`                                      | `peerDependencies`; the router uses Express 5             |
-| `@cred-kit/core`     | `0.1.0` in this repository (workspace-linked) | `peerDependencies`                                        |
+| `@cred-kit/core`     | `0.1.0` in this repository (workspace-linked) | `dependencies`; installed automatically                   |
 | `cookie-parser`      | `^1.4.7`                                      | `peerDependencies`; imported by the router                |
 | `express-rate-limit` | `^8.5.2`                                      | `peerDependencies`; imported by the middleware            |
 | `mongoose`           | `^9.7.0`                                      | `peerDependencies`; used by the bundled MongoDB adapter   |
@@ -78,10 +78,10 @@ The package is ESM-only (`"type": "module"`, build format `esm`). The published 
 Install the adapter and its peer dependencies:
 
 ```bash
-pnpm add @cred-kit/express @cred-kit/core express cookie-parser express-rate-limit mongoose nodemailer
+pnpm add @cred-kit/express express cookie-parser express-rate-limit mongoose nodemailer
 ```
 
-`@cred-kit/mongo-storage` and `@cred-kit/smtp` are dependencies of `@cred-kit/express` and are installed automatically. `mongoose` and `nodemailer` are declared peers because the bundled adapters use those libraries. Install all peers in the host application; do not rely on a transitive copy.
+`@cred-kit/core`, `@cred-kit/mongo-storage`, and `@cred-kit/smtp` are dependencies of `@cred-kit/express` and are installed automatically. `mongoose` and `nodemailer` are declared peers because the bundled adapters use those libraries. Install all peers in the host application; do not rely on a transitive copy.
 
 ## Quick start
 

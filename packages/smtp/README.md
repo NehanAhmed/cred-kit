@@ -60,20 +60,19 @@ deployment, a hosted API in another.
 | SMTP hardening | TLS 1.2 floor, `requireTLS` by default, pooled connections, finite connect/greeting/socket timeouts |
 | Resend resilience | Per-attempt timeouts, bounded retries with jitter, `Retry-After` support, one `Idempotency-Key` per logical send |
 | Observability | Failures carry the transport error as `cause`; the API key is redacted from messages |
-| Runtime footprint | No `dependencies` of its own; `@cred-kit/core` and `nodemailer` are peers; the only Node built-in used is `node:crypto` |
+| Runtime footprint | `@cred-kit/core` is a dependency and `nodemailer` is a peer; the only Node built-in used is `node:crypto` |
 | Types | Full TypeScript declarations, ESM output |
 
 ## Installation
 
-`@cred-kit/smtp` is consumed from the cred-kit monorepo as a workspace package. Both of its runtime
-requirements are declared as **peer dependencies**, so the host application owns the copies of
-`@cred-kit/core` and `nodemailer`:
+`@cred-kit/smtp` is consumed from the cred-kit monorepo as a workspace package. `@cred-kit/core`
+is a regular dependency and is installed with the adapter; `nodemailer` is declared as a **peer
+dependency**, so the host application owns that copy:
 
 ```jsonc
 {
   "dependencies": {
     "@cred-kit/smtp": "workspace:*",
-    "@cred-kit/core": "workspace:*",
     "nodemailer": "^10.5.0"
   }
 }
