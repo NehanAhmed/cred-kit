@@ -956,6 +956,8 @@ The 10 KB default JSON body limit applies to the whole mounted router. Increase 
 - **Separate token and cookie lifetimes.** `core.accessTokenExpiry` and `cookies.accessTokenMaxAgeMs` are independent, as are `core.refreshTokenTtlMs` and `cookies.refreshTokenMaxAgeMs`.
 - **JSON only.** The router mounts `express.json()` and `cookie-parser`; it does not mount a URL-encoded body parser.
 - **Pre-1.0.** The public API may change between minor versions.
+- **Health check is liveness only** Currently health check is () => Promise.resolve().
+- **No email verification resend route** Currently no email verification resend controller or route present.
 
 ## Protecting your own routes
 

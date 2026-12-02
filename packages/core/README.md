@@ -42,6 +42,7 @@ Runtime dependencies are only `bcryptjs`, `jsonwebtoken`, and `zod`.
   - [Validators](#validators)
 - [Error handling](#error-handling)
 - [Security model](#security-model)
+- [Limitations](#limitations)
 - [Production checklist](#production-checklist)
 - [Testing](#testing)
 - [Project layout](#project-layout)
@@ -951,6 +952,14 @@ The values below are the shipped defaults and are enforced in code, not just doc
 **Deployment requirements for these guarantees:** atomic `findOneAndUpdate` implementations, unique indexes on username and email (and ideally token lookup ids), a shared database across instances, and synchronized clocks.
 
 ---
+
+## Limitations
+
+- **Verify email link is consumed but could be burned.** GET /auth/verify-email/:token consumes the token; mail scanners/Link previews can burn it
+
+- **No email verification resend route** Currently no email verification resend controller or route present.
+
+- **No Email change supported** No email change support for local and oauth accounts. 
 
 ## Production checklist
 

@@ -28,7 +28,7 @@ export type RegisterRequest = {
   bio?: string;
   phoneNumber?: string;
   gender?: 'male' | 'female' | 'other';
-}
+};
 
 export type LoginRequest = { password: string } & (
   | { email: string; username?: string }
@@ -65,11 +65,11 @@ export interface RefreshTokenData {
 export interface RefreshToken {
   /** Public lookup id used to find the token before bcrypt verification. */
   lookupId?: string;
-  token:string;
-  user:string
-  family:string
-  expiresAt:Date
-  consumed:boolean
+  token: string;
+  user: string;
+  family: string;
+  expiresAt: Date;
+  consumed: boolean;
 }
 
 export type UserWithoutPassword = Omit<User, 'password'>;

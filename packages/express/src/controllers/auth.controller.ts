@@ -8,23 +8,20 @@ import {
   resetPassword as resetPasswordUser,
   verifyEmail as verifyEmailUser,
   type LoginRequest,
-  type RegisterRequest,
+  type RegisterRequest
 } from '@cred-kit/core';
 import type { RequestHandler } from 'express';
-import {
-  createCoreAuthConfig,
-  type ResolvedCredExpressConfig,
-} from '../config.js';
+import { createCoreAuthConfig, type ResolvedCredExpressConfig } from '../config.js';
 import { sendSuccess } from '../helpers/api.helper.js';
 import {
   clearAuthCookies,
   readRefreshTokenCookie,
-  setAuthCookies,
+  setAuthCookies
 } from '../helpers/cookie.helper.js';
 import {
   getAuthenticatedUser,
   getRequestContext,
-  readRouteParam,
+  readRouteParam
 } from '../helpers/request.helper.js';
 import type { CredCoreDeps } from '../types.js';
 
@@ -33,8 +30,7 @@ import type { CredCoreDeps } from '../types.js';
  * account, email-send failure, or success — must return this exact message so
  * the endpoint cannot be used to enumerate accounts.
  */
-const FORGOT_PASSWORD_MESSAGE =
-  'If an account exists, a password reset link has been sent';
+const FORGOT_PASSWORD_MESSAGE = 'If an account exists, a password reset link has been sent';
 
 /**
  * Refresh failures that invalidate the current session. Other `AuthError`s
@@ -45,7 +41,7 @@ const SESSION_INVALIDATING_CODES: ReadonlySet<string> = new Set([
   'REFRESH_TOKEN_NOT_FOUND',
   'REFRESH_TOKEN_EXPIRED',
   'REFRESH_TOKEN_REUSE_DETECTED',
-  'UNEXPECTED_ERROR_OCCURRED',
+  'UNEXPECTED_ERROR_OCCURRED'
 ]);
 
 export interface CredAuthController {
@@ -61,7 +57,7 @@ export interface CredAuthController {
 
 export const createAuthController = (
   config: ResolvedCredExpressConfig,
-  deps: CredCoreDeps,
+  deps: CredCoreDeps
 ): CredAuthController => {
   const authConfig = createCoreAuthConfig(config);
 
@@ -71,23 +67,13 @@ export const createAuthController = (
 
       await registerUser(input, deps, getRequestContext(req), config.core);
 
-      sendSuccess(
-        res,
-        {},
-        'User registered successfully. Verify your email first.',
-        201,
-      );
+      sendSuccess(res, {}, 'User registered successfully. Verify your email first.', 201);
     },
 
     login: async (req, res) => {
       const input = req.body as LoginRequest;
 
-      const result = await loginUser(
-        input,
-        deps,
-        authConfig,
-        getRequestContext(req),
-      );
+      const result = await loginUser(input, deps, authConfig, getRequestContext(req));
 
       setAuthCookies(res, result, config);
 
@@ -102,9 +88,9 @@ export const createAuthController = (
         {
           rawToken: rawToken ?? '',
           userId: user.id,
-          ...getRequestContext(req),
+          ...getRequestContext(req)
         },
-        deps,
+        deps
       );
 
       clearAuthCookies(res, config);
@@ -116,11 +102,7 @@ export const createAuthController = (
       const rawToken = readRefreshTokenCookie(req, config) ?? '';
 
       try {
-        const tokens = await refreshUser(
-          { rawToken, ...getRequestContext(req) },
-          deps,
-          authConfig,
-        );
+        const tokens = await refreshUser({ rawToken, ...getRequestContext(req) }, deps, authConfig);
 
         setAuthCookies(res, tokens, config);
 
@@ -129,11 +111,7 @@ export const createAuthController = (
         // An invalid, expired, or replayed refresh token invalidates the
         // session represented by the cookies. A missing cookie has nothing to
         // clear (and must match the shipped API's 401 response).
-        if (
-          rawToken &&
-          error instanceof AuthError &&
-          SESSION_INVALIDATING_CODES.has(error.code)
-        ) {
+        if (rawToken && error instanceof AuthError && SESSION_INVALIDATING_CODES.has(error.code)) {
           clearAuthCookies(res, config);
         }
 
@@ -143,11 +121,7 @@ export const createAuthController = (
 
     verifyEmail: async (req, res) => {
       try {
-        await verifyEmailUser(
-          readRouteParam(req.params.token),
-          deps,
-          getRequestContext(req),
-        );
+        await verifyEmailUser(readRouteParam(req.params.token), deps, getRequestContext(req));
         res.redirect(`${config.clientUrl}/login?verified=true`);
       } catch {
         // Verification always redirects, even for malformed or expired tokens,
@@ -160,12 +134,7 @@ export const createAuthController = (
       const input = req.body as { email: string };
 
       try {
-        await forgotPasswordUser(
-          input,
-          deps,
-          getRequestContext(req),
-          config.core,
-        );
+        await forgotPasswordUser(input, deps, getRequestContext(req), config.core);
       } catch (error) {
         // A failed send must not reveal that the account exists. Storage
         // failures still propagate to the error handler.
@@ -183,11 +152,11 @@ export const createAuthController = (
       await resetPasswordUser(
         {
           token: readRouteParam(req.params.token),
-          newPassword: body.password,
+          newPassword: body.password
         },
         deps,
         getRequestContext(req),
-        config.core,
+        config.core
       );
 
       sendSuccess(res, null, 'Password reset successfully');
@@ -199,6 +168,6 @@ export const createAuthController = (
       // client page that collects it and posts back to resetPassword.
       const token = readRouteParam(req.params.token);
       res.redirect(`${config.clientUrl}/reset-password?token=${encodeURIComponent(token)}`);
-    },
+    }
   };
 };

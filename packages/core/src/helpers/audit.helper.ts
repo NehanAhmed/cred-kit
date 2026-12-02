@@ -1,9 +1,9 @@
-import { AuditLogParams } from "../types/audit.types.js";
-import { AuditDatabaseAdapter, AuditErrorLogger } from "../types/deps.types.js";
+import { AuditLogParams } from '../types/audit.types.js';
+import { AuditDatabaseAdapter, AuditErrorLogger } from '../types/deps.types.js';
 
 export const logAuditEvent = async (
   params: AuditLogParams,
-  deps: { auditDatabase?: AuditDatabaseAdapter; logger?: AuditErrorLogger },
+  deps: { auditDatabase?: AuditDatabaseAdapter; logger?: AuditErrorLogger }
 ): Promise<void> => {
   if (!deps.auditDatabase) return;
   try {
@@ -14,7 +14,7 @@ export const logAuditEvent = async (
       ip: params.ip || null,
       userAgent: params.userAgent || null,
       provider: params.provider || null,
-      metadata: params.metadata || null,
+      metadata: params.metadata || null
     });
   } catch (error) {
     // Audit failures must stay isolated from the operation being audited.

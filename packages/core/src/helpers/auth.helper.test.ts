@@ -10,7 +10,7 @@ import {
   parseTokenLookupId,
   verifyAccessToken,
   generateAccessToken,
-  generateRefreshTokenData,
+  generateRefreshTokenData
 } from './auth.helper.js';
 import { AuthError } from '../errors/auth-error.js';
 import { TEST_JWT_SECRET } from '../__tests__/fakes.js';
@@ -102,7 +102,7 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
   it('verifies a token it generated and returns the payload', () => {
     const token = generateAccessToken(
       { id: 'user-1', email: 'user@example.com', username: 'user' },
-      TEST_JWT_SECRET,
+      TEST_JWT_SECRET
     );
     const payload = verifyAccessToken(token, TEST_JWT_SECRET);
 
@@ -110,54 +110,69 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
       id: 'user-1',
       email: 'user@example.com',
       username: 'user',
-      tokenType: 'access',
+      tokenType: 'access'
     });
     expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 
   it('throws INVALID_TOKEN for a missing token', () => {
     expect(() => verifyAccessToken('', TEST_JWT_SECRET)).toThrow(AuthError);
-    expectAuthError(() => verifyAccessToken('', TEST_JWT_SECRET), { code: 'INVALID_TOKEN', statusCode: 401 });
+    expectAuthError(() => verifyAccessToken('', TEST_JWT_SECRET), {
+      code: 'INVALID_TOKEN',
+      statusCode: 401
+    });
   });
 
   it('throws INVALID_TOKEN for a malformed token', () => {
     expectAuthError(() => verifyAccessToken('this-is-not-a-valid-jwt', TEST_JWT_SECRET), {
       code: 'INVALID_TOKEN',
-      statusCode: 401,
+      statusCode: 401
     });
   });
 
   it('throws INVALID_TOKEN when signed with a different secret', () => {
     const token = generateAccessToken(
       { id: 'user-1', email: 'user@example.com', username: 'user' },
-      'another-jwt-secret-0123456789abcdef-0123456789abcdef',
+      'another-jwt-secret-0123456789abcdef-0123456789abcdef'
     );
 
-    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), { code: 'INVALID_TOKEN', statusCode: 401 });
+    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {
+      code: 'INVALID_TOKEN',
+      statusCode: 401
+    });
   });
 
   it('throws INVALID_TOKEN for an expired token', () => {
     const token = jwt.sign(
       { id: 'user-1', email: 'user@example.com', username: 'user', tokenType: 'access' },
       TEST_JWT_SECRET,
-      { expiresIn: -10 },
+      { expiresIn: -10 }
     );
 
-    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), { code: 'INVALID_TOKEN', statusCode: 401 });
+    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {
+      code: 'INVALID_TOKEN',
+      statusCode: 401
+    });
   });
 
   it('rejects a refresh token used as an access token', () => {
     const token = jwt.sign(
       { id: 'user-1', email: 'user@example.com', username: 'user', tokenType: 'refresh' },
-      TEST_JWT_SECRET,
+      TEST_JWT_SECRET
     );
 
-    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), { code: 'INVALID_TOKEN', statusCode: 401 });
+    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {
+      code: 'INVALID_TOKEN',
+      statusCode: 401
+    });
   });
 
   it('rejects an access token missing required payload fields', () => {
     const token = jwt.sign({ tokenType: 'access' }, TEST_JWT_SECRET);
 
-    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), { code: 'INVALID_TOKEN', statusCode: 401 });
+    expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {
+      code: 'INVALID_TOKEN',
+      statusCode: 401
+    });
   });
 });

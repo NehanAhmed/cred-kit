@@ -31,8 +31,6 @@ an HTTP-level Vitest suite that mounts the router with in-memory adapter fakes.
 | `@cred-kit/mongo-storage` |   0.1.0 | npm      | 187 in 9 files | Implemented and tested                   |
 | `@cred-kit/smtp`          |   0.1.0 | npm      |  77 in 5 files | Implemented and tested                   |
 | `@cred-kit/express`       |   0.1.0 | npm      |  46 in 5 files | Implemented and tested                   |
-| `@cred-kit/shared`        |   0.0.0 | private  |           none | Compatibility re-export shim             |
-| `@cred-kit/config`        |   0.0.0 | private  |            n/a | Shared TypeScript configs only           |
 | `apps/cred-testing`       |   0.0.1 | private  |           none | Manual Next.js tester; partially aligned |
 | `apps/demo`               |   1.0.0 | private  |           none | Scratch Express host example             |
 
@@ -50,7 +48,6 @@ an HTTP-level Vitest suite that mounts the router with in-memory adapter fakes.
 - [Repository layout](#repository-layout)
 - [Development](#development)
 - [Testing](#testing)
-- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -515,13 +512,21 @@ cred/
 │   ├── express/               @cred-kit/express
 │   ├── mongo-storage/         @cred-kit/mongo-storage
 │   ├── smtp/                  @cred-kit/smtp
-│   ├── shared/                @cred-kit/shared (private compatibility shim)
-│   └── config/                @cred-kit/config (private tsconfig files)
-├── specs/                     Adapter design notes
+│  
 ├── .github/workflows/         CI
 ├── API.md                     Old standalone-API reference (not current)
 ├── AGENTS.md                  Contributor/agent notes (partly stale)
 ├── LICENSE
+├── SECURITY.md
+├── SUPPORT.md
+├── FIXING.md
+├── CONTRIBUTING.nd
+├── CODE_OF_CONDUCT.md
+├── LICENSE
+
+
+
+
 └── README.md
 ```
 
@@ -581,11 +586,6 @@ The root `pnpm test` runs the Vitest suites in the four tested packages:
 That is **448 tests across 26 files**. The first DB-backed run downloads a MongoDB binary for
 `mongodb-memory-server`; CI caches it under `.mongodb-binaries`.
 
-## Roadmap
-
-No roadmap is published in this repository. The packages are pre-1.0, and the only design note in
-the checkout is `specs/01-express-adapter.md`. Track work in the repository's issue tracker:
-[github.com/NehanAhmed/cred-kit/issues](https://github.com/NehanAhmed/cred-kit/issues).
 
 ## Contributing
 

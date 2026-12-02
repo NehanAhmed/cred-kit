@@ -57,7 +57,7 @@ const csrfCookieOptions = (config: ResolvedCredExpressConfig): CookieOptions => 
   sameSite: config.cookies.sameSite,
   path: '/',
   maxAge: config.cookies.refreshTokenMaxAgeMs,
-  ...(config.cookies.domain === undefined ? {} : { domain: config.cookies.domain }),
+  ...(config.cookies.domain === undefined ? {} : { domain: config.cookies.domain })
 });
 
 /**

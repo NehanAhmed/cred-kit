@@ -89,7 +89,8 @@ export function useRateLimitTest(def: RateLimiterDef) {
   }
 
   const firstRateLimited = results.find((r) => r.kind === "rate-limit") as
-    SingleRequestResult | undefined
+    | SingleRequestResult
+    | undefined
 
   return {
     results,
