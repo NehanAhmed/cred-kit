@@ -11,7 +11,7 @@ describe('oauthCallback', () => {
     id: 'user-1',
     email: 'oauthuser@example.com',
     username: 'oauthuser',
-    provider: 'google' as const,
+    provider: 'google' as const
   };
   let deps = makeDeps();
 
@@ -22,22 +22,27 @@ describe('oauthCallback', () => {
   const callbackDeps = () => ({
     userDatabase: deps.users,
     refreshTokenDatabase: deps.tokens,
-    auditDatabase: deps.audit,
+    auditDatabase: deps.audit
   });
 
   it('returns tokens, creates a refresh token, and updates login metadata on success', async () => {
     deps.users.users.push(
       buildUser(
-        { username: 'oauthuser', email: 'oauthuser@example.com', password: 'hashed-password', isVerified: true },
-        'user-1',
-      ),
+        {
+          username: 'oauthuser',
+          email: 'oauthuser@example.com',
+          password: 'hashed-password',
+          isVerified: true
+        },
+        'user-1'
+      )
     );
 
     const result = await oauthCallback(
       { user: oauthUser, provider: 'google' },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
-      { ip: '127.0.0.1', userAgent: 'test-agent' },
+      { ip: '127.0.0.1', userAgent: 'test-agent' }
     );
 
     expect(result.user).toEqual(oauthUser);
@@ -53,7 +58,7 @@ describe('oauthCallback', () => {
       id: 'user-1',
       email: 'oauthuser@example.com',
       username: 'oauthuser',
-      tokenType: 'access',
+      tokenType: 'access'
     });
 
     expect(deps.tokens.tokens).toHaveLength(1);
@@ -69,16 +74,21 @@ describe('oauthCallback', () => {
   it('audits a successful oauth login with the provider', async () => {
     await deps.users.users.push(
       buildUser(
-        { username: 'oauthuser', email: 'oauthuser@example.com', password: 'hashed-password', isVerified: true },
-        'user-1',
-      ),
+        {
+          username: 'oauthuser',
+          email: 'oauthuser@example.com',
+          password: 'hashed-password',
+          isVerified: true
+        },
+        'user-1'
+      )
     );
 
     await oauthCallback(
       { user: oauthUser, provider: 'google' },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
-      { ip: '127.0.0.1' },
+      { ip: '127.0.0.1' }
     );
 
     expect(deps.audit.logs).toEqual([
@@ -86,8 +96,8 @@ describe('oauthCallback', () => {
         user: 'user-1',
         action: 'oauth_login',
         status: 'success',
-        provider: 'google',
-      }),
+        provider: 'google'
+      })
     ]);
   });
 
@@ -100,20 +110,25 @@ describe('oauthCallback', () => {
           password: 'hashed-password',
           isVerified: true,
           provider: 'github',
-          githubId: 'github-1',
+          githubId: 'github-1'
         },
-        'user-1',
-      ),
+        'user-1'
+      )
     );
 
     const result = await oauthCallback(
       {
-        user: { id: 'user-1', email: 'github@example.com', username: 'githubuser', provider: 'github' },
-        provider: 'google',
+        user: {
+          id: 'user-1',
+          email: 'github@example.com',
+          username: 'githubuser',
+          provider: 'github'
+        },
+        provider: 'google'
       },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
-      { ip: '127.0.0.1' },
+      { ip: '127.0.0.1' }
     );
 
     expect(result.user.provider).toBe('github');
@@ -122,14 +137,19 @@ describe('oauthCallback', () => {
         user: 'user-1',
         action: 'oauth_login',
         status: 'success',
-        provider: 'google',
-      }),
+        provider: 'google'
+      })
     ]);
   });
 
   it('throws OAUTH_FAILED and audits the failure when no user is returned', async () => {
     await expect(
-      oauthCallback({ user: null, provider: 'google' }, callbackDeps(), { jwtSecret: TEST_JWT_SECRET }, { ip: '127.0.0.1' }),
+      oauthCallback(
+        { user: null, provider: 'google' },
+        callbackDeps(),
+        { jwtSecret: TEST_JWT_SECRET },
+        { ip: '127.0.0.1' }
+      )
     ).rejects.toMatchObject({ code: 'OAUTH_FAILED', statusCode: 401 });
 
     expect(deps.tokens.tokens).toHaveLength(0);
@@ -137,8 +157,8 @@ describe('oauthCallback', () => {
       expect.objectContaining({
         action: 'oauth_login',
         status: 'failure',
-        metadata: { reason: 'No user returned from OAuth provider' },
-      }),
+        metadata: { reason: 'No user returned from OAuth provider' }
+      })
     ]);
   });
 
@@ -148,8 +168,8 @@ describe('oauthCallback', () => {
         { user: { id: 'user-1', email: undefined, username: 'oauthuser' }, provider: 'google' },
         callbackDeps(),
         { jwtSecret: TEST_JWT_SECRET },
-        {},
-      ),
+        {}
+      )
     ).rejects.toMatchObject({ code: 'OAUTH_INVALID_USER', statusCode: 401 });
 
     expect(deps.audit.logs).toEqual([
@@ -158,29 +178,44 @@ describe('oauthCallback', () => {
         status: 'failure',
         metadata: {
           reason: 'Invalid user object from OAuth provider',
-          fields: { userId: true, email: false, username: true },
-        },
-      }),
+          fields: { userId: true, email: false, username: true }
+        }
+      })
     ]);
   });
 
   it('throws REFRESH_TOKEN_CREATION_FAILED when the token cannot be created', async () => {
     deps.users.users.push(
       buildUser(
-        { username: 'oauthuser', email: 'oauthuser@example.com', password: 'hashed-password', isVerified: true },
-        'user-1',
-      ),
+        {
+          username: 'oauthuser',
+          email: 'oauthuser@example.com',
+          password: 'hashed-password',
+          isVerified: true
+        },
+        'user-1'
+      )
     );
     deps.tokens.createFails = true;
 
     await expect(
-      oauthCallback({ user: oauthUser, provider: 'google' }, callbackDeps(), { jwtSecret: TEST_JWT_SECRET }, {}),
+      oauthCallback(
+        { user: oauthUser, provider: 'google' },
+        callbackDeps(),
+        { jwtSecret: TEST_JWT_SECRET },
+        {}
+      )
     ).rejects.toMatchObject({ code: 'REFRESH_TOKEN_CREATION_FAILED', statusCode: 500 });
   });
 
   it('throws OAUTH_FAILED and audits the failure when the user no longer exists', async () => {
     await expect(
-      oauthCallback({ user: oauthUser, provider: 'google' }, callbackDeps(), { jwtSecret: TEST_JWT_SECRET }, {}),
+      oauthCallback(
+        { user: oauthUser, provider: 'google' },
+        callbackDeps(),
+        { jwtSecret: TEST_JWT_SECRET },
+        {}
+      )
     ).rejects.toMatchObject({ code: 'OAUTH_FAILED', statusCode: 401 });
 
     expect(deps.tokens.tokens).toHaveLength(0);
@@ -188,23 +223,33 @@ describe('oauthCallback', () => {
       expect.objectContaining({
         action: 'oauth_login',
         status: 'failure',
-        metadata: { reason: 'User account no longer exists' },
-      }),
+        metadata: { reason: 'User account no longer exists' }
+      })
     ]);
   });
 
   it('maps a user-database failure to OAUTH_FAILED and audits it', async () => {
     deps.users.users.push(
       buildUser(
-        { username: 'oauthuser', email: 'oauthuser@example.com', password: 'hashed-password', isVerified: true },
-        'user-1',
-      ),
+        {
+          username: 'oauthuser',
+          email: 'oauthuser@example.com',
+          password: 'hashed-password',
+          isVerified: true
+        },
+        'user-1'
+      )
     );
     const updateSpy = vi.spyOn(deps.users, 'update').mockRejectedValue(new Error('db down'));
 
     try {
       await expect(
-        oauthCallback({ user: oauthUser, provider: 'google' }, callbackDeps(), { jwtSecret: TEST_JWT_SECRET }, {}),
+        oauthCallback(
+          { user: oauthUser, provider: 'google' },
+          callbackDeps(),
+          { jwtSecret: TEST_JWT_SECRET },
+          {}
+        )
       ).rejects.toMatchObject({ code: 'OAUTH_FAILED', statusCode: 401 });
     } finally {
       updateSpy.mockRestore();
@@ -215,8 +260,8 @@ describe('oauthCallback', () => {
       expect.objectContaining({
         action: 'oauth_login',
         status: 'failure',
-        metadata: { reason: 'Failed to update login metadata' },
-      }),
+        metadata: { reason: 'Failed to update login metadata' }
+      })
     ]);
   });
 });
@@ -240,12 +285,18 @@ describe('findOrCreateOAuthUser', () => {
       password: 'hashed-password',
       isVerified: true,
       provider: 'google',
-      googleId: 'google-123',
+      googleId: 'google-123'
     });
 
     const result = await findOrCreateOAuthUser(
-      { provider: 'google', profileId: 'google-123', email: 'new@example.com', displayName: 'New', isEmailVerified: true },
-      depsWithAudit(),
+      {
+        provider: 'google',
+        profileId: 'google-123',
+        email: 'new@example.com',
+        displayName: 'New',
+        isEmailVerified: true
+      },
+      depsWithAudit()
     );
 
     expect(result.id).toBe('1');
@@ -258,12 +309,18 @@ describe('findOrCreateOAuthUser', () => {
       username: 'localuser',
       email: 'local@example.com',
       password: 'hashed-password',
-      isVerified: true,
+      isVerified: true
     });
 
     const result = await findOrCreateOAuthUser(
-      { provider: 'google', profileId: 'google-123', email: '  LOCAL@Example.COM ', avatar: 'https://avatar', isEmailVerified: true },
-      depsWithAudit(),
+      {
+        provider: 'google',
+        profileId: 'google-123',
+        email: '  LOCAL@Example.COM ',
+        avatar: 'https://avatar',
+        isEmailVerified: true
+      },
+      depsWithAudit()
     );
 
     expect(result.provider).toBe('google');
@@ -277,8 +334,8 @@ describe('findOrCreateOAuthUser', () => {
         action: 'oauth_login',
         status: 'success',
         provider: 'google',
-        metadata: { reason: 'Account linked to existing local user by email' },
-      }),
+        metadata: { reason: 'Account linked to existing local user by email' }
+      })
     ]);
   });
 
@@ -289,12 +346,17 @@ describe('findOrCreateOAuthUser', () => {
       password: 'hashed-password',
       isVerified: true,
       provider: 'github',
-      githubId: 'github-1',
+      githubId: 'github-1'
     });
 
     const result = await findOrCreateOAuthUser(
-      { provider: 'google', profileId: 'google-123', email: 'github@example.com', isEmailVerified: true },
-      depsWithAudit(),
+      {
+        provider: 'google',
+        profileId: 'google-123',
+        email: 'github@example.com',
+        isEmailVerified: true
+      },
+      depsWithAudit()
     );
 
     expect(result.provider).toBe('github');
@@ -308,7 +370,7 @@ describe('findOrCreateOAuthUser', () => {
       username: 'localuser',
       email: 'local@example.com',
       password: 'hashed-password',
-      isVerified: true,
+      isVerified: true
     });
 
     await expect(
@@ -317,10 +379,10 @@ describe('findOrCreateOAuthUser', () => {
           provider: 'google',
           profileId: 'google-123',
           email: '  LOCAL@Example.COM ',
-          isEmailVerified: false,
+          isEmailVerified: false
         },
-        depsWithAudit(),
-      ),
+        depsWithAudit()
+      )
     ).rejects.toMatchObject({ code: 'DUPLICATE_KEY', statusCode: 400 });
 
     expect(deps.users.users).toHaveLength(1);
@@ -331,15 +393,21 @@ describe('findOrCreateOAuthUser', () => {
       expect.objectContaining({
         action: 'profile_update',
         status: 'failure',
-        metadata: { reason: 'email is already taken' },
-      }),
+        metadata: { reason: 'email is already taken' }
+      })
     ]);
   });
 
   it('creates a new user with a sanitized username and a fallback email', async () => {
     const result = await findOrCreateOAuthUser(
-      { provider: 'github', profileId: 'github-9', displayName: 'Display Name!', avatar: 'https://avatar', isEmailVerified: false },
-      depsWithAudit(),
+      {
+        provider: 'github',
+        profileId: 'github-9',
+        displayName: 'Display Name!',
+        avatar: 'https://avatar',
+        isEmailVerified: false
+      },
+      depsWithAudit()
     );
 
     expect(result.username).toBe('displayname');
@@ -359,12 +427,17 @@ describe('findOrCreateOAuthUser', () => {
       username: 'displayname',
       email: 'taken@example.com',
       password: 'hashed-password',
-      isVerified: true,
+      isVerified: true
     });
 
     const result = await findOrCreateOAuthUser(
-      { provider: 'github', profileId: 'github-9', displayName: 'Display Name!', isEmailVerified: false },
-      depsWithAudit(),
+      {
+        provider: 'github',
+        profileId: 'github-9',
+        displayName: 'Display Name!',
+        isEmailVerified: false
+      },
+      depsWithAudit()
     );
 
     expect(result.username).toMatch(/^displayname_[a-f0-9]{6}$/);
@@ -374,7 +447,7 @@ describe('findOrCreateOAuthUser', () => {
   it('falls back to a random username when nothing sanitizable remains', async () => {
     const result = await findOrCreateOAuthUser(
       { provider: 'github', profileId: 'github-9', displayName: '@@@###', isEmailVerified: false },
-      depsWithAudit(),
+      depsWithAudit()
     );
 
     expect(result.username).toMatch(/^user_[a-f0-9]{8}$/);

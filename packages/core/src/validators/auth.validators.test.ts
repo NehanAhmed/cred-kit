@@ -5,13 +5,13 @@ import {
   passwordForgotSchema,
   passwordResetSchema,
   profileSchema,
-  passwordChangeSchema,
+  passwordChangeSchema
 } from './auth.validators.js';
 
 const validRegistration = {
   username: 'testuser',
   email: 'test@example.com',
-  password: 'Password123',
+  password: 'Password123'
 };
 
 describe('registerSchema', () => {
@@ -25,33 +25,41 @@ describe('registerSchema', () => {
   });
 
   it('rejects a short username (< 3)', () => {
-    expect(registerSchema.safeParse({ ...validRegistration, username: 'ab' }).success).toBe(false);
+    expect(registerSchema.safeParse({ ...validRegistration, username: 'ab' }).success).toBe(
+      false
+    );
   });
 
   it('rejects a long username (> 30)', () => {
     expect(
-      registerSchema.safeParse({ ...validRegistration, username: 'a'.repeat(31) }).success,
+      registerSchema.safeParse({ ...validRegistration, username: 'a'.repeat(31) }).success
     ).toBe(false);
   });
 
   it('rejects an invalid email', () => {
-    expect(registerSchema.safeParse({ ...validRegistration, email: 'not-an-email' }).success).toBe(false);
+    expect(registerSchema.safeParse({ ...validRegistration, email: 'not-an-email' }).success).toBe(
+      false
+    );
   });
 
   it('rejects a short password (< 8)', () => {
     expect(registerSchema.safeParse({ ...validRegistration, password: 'Ab1' }).success).toBe(false);
   });
 
+  it('rejects a long password (> 30)', () => {
+    expect(registerSchema.safeParse({ ...validRegistration, password: '12345678901234567890123456789A' }))
+  })
+
   it('rejects a password without an uppercase letter', () => {
     expect(
-      registerSchema.safeParse({ ...validRegistration, password: 'password123' }).success,
+      registerSchema.safeParse({ ...validRegistration, password: 'password123' }).success
     ).toBe(false);
   });
 
   it('rejects a password without a digit', () => {
-    expect(
-      registerSchema.safeParse({ ...validRegistration, password: 'Passworddd' }).success,
-    ).toBe(false);
+    expect(registerSchema.safeParse({ ...validRegistration, password: 'Passworddd' }).success).toBe(
+      false
+    );
   });
 
   it('rejects an invalid gender', () => {
@@ -64,7 +72,7 @@ describe('registerSchema', () => {
       bio: 'A short bio',
       phoneNumber: '1234567890',
       gender: 'male',
-      role: 'admin',
+      role: 'admin'
     });
 
     expect(result.success).toBe(true);
@@ -133,8 +141,8 @@ describe('profileSchema', () => {
         username: 'newname',
         bio: 'Updated bio text',
         phoneNumber: '0987654321',
-        gender: 'female',
-      }).success,
+        gender: 'female'
+      }).success
     ).toBe(true);
   });
 
@@ -167,8 +175,10 @@ describe('profileSchema', () => {
 describe('passwordChangeSchema', () => {
   it('accepts current + new password', () => {
     expect(
-      passwordChangeSchema.safeParse({ currentPassword: 'CurrentPass1', newPassword: 'NewPassword1' })
-        .success,
+      passwordChangeSchema.safeParse({
+        currentPassword: 'CurrentPass1',
+        newPassword: 'NewPassword1'
+      }).success
     ).toBe(true);
   });
 
@@ -178,7 +188,8 @@ describe('passwordChangeSchema', () => {
 
   it('rejects a weak newPassword', () => {
     expect(
-      passwordChangeSchema.safeParse({ currentPassword: 'CurrentPass1', newPassword: 'Ab1' }).success,
+      passwordChangeSchema.safeParse({ currentPassword: 'CurrentPass1', newPassword: 'Ab1' })
+        .success
     ).toBe(false);
   });
 });

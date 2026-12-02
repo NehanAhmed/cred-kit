@@ -11,5 +11,5 @@ export const authCookiePath = (basePath: string): string => `${basePath}/auth`;
 export const oauthCallbackUrl = (
   backendUrl: string,
   basePath: string,
-  provider: CredOAuthProvider,
+  provider: CredOAuthProvider
 ): string => `${backendUrl}${basePath}/auth/${provider}/callback`;

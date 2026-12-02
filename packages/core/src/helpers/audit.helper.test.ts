@@ -13,9 +13,9 @@ describe('logAuditEvent', () => {
         { action: 'login', status: 'success' },
         {
           auditDatabase: deps.audit,
-          logger: { error: (...args: unknown[]) => errors.push(args) },
-        },
-      ),
+          logger: { error: (...args: unknown[]) => errors.push(args) }
+        }
+      )
     ).resolves.toBeUndefined();
 
     expect(errors).toHaveLength(1);
@@ -27,13 +27,13 @@ describe('logAuditEvent', () => {
     vi.spyOn(deps.audit, 'create').mockRejectedValue(new Error('audit store down'));
 
     await expect(
-      logAuditEvent({ action: 'login', status: 'success' }, { auditDatabase: deps.audit }),
+      logAuditEvent({ action: 'login', status: 'success' }, { auditDatabase: deps.audit })
     ).resolves.toBeUndefined();
   });
 
   it('does nothing when no audit database is configured', async () => {
     await expect(
-      logAuditEvent({ action: 'login', status: 'success' }, {}),
+      logAuditEvent({ action: 'login', status: 'success' }, {})
     ).resolves.toBeUndefined();
   });
 });

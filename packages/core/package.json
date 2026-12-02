@@ -30,7 +30,7 @@
   ],
   "license": "MIT",
   "author": "NehanAhmed (https://github.com/NehanAhmed)",
- "repository": {
+  "repository": {
     "type": "git",
     "url": "git+https://github.com/NehanAhmed/cred-kit.git",
     "directory": "packages/core"
@@ -55,17 +55,21 @@
     "README.md"
   ],
   "sideEffects": false,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "build": "tsdown",
+   "build": "tsdown",
+    "dev": "tsdown --watch",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc --noEmit"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepack": "pnpm build"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

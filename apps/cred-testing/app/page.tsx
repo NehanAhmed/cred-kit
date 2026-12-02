@@ -11,7 +11,8 @@ export default function Page() {
           cred-kit API Testing
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Interactive manual testing interface for the cred-kit authentication API
+          Interactive manual testing interface for the cred-kit authentication
+          API
         </p>
       </div>
       <div className="flex flex-wrap gap-2">

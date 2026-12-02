@@ -2,7 +2,9 @@ import { apiCall, type ApiResult } from "@/lib/api-client"
 import { randomBytes } from "crypto"
 
 const secureRandomSuffix = (length = 8): string =>
-  randomBytes(Math.ceil(length / 2)).toString("hex").slice(0, length)
+  randomBytes(Math.ceil(length / 2))
+    .toString("hex")
+    .slice(0, length)
 
 export type RateLimiterDef = {
   id: string

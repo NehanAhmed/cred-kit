@@ -1,26 +1,23 @@
-import {
-  findOrCreateOAuthUser,
-  oauthCallback as completeOAuthCallback,
-} from '@cred-kit/core';
+import { findOrCreateOAuthUser, oauthCallback as completeOAuthCallback } from '@cred-kit/core';
 import { randomBytes } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import {
   createCoreAuthConfig,
   type CredOAuthProviderConfig,
-  type ResolvedCredExpressConfig,
+  type ResolvedCredExpressConfig
 } from '../config.js';
 import {
   clearOAuthStateCookie,
   OAUTH_STATE_COOKIE,
   setAuthCookies,
-  setOAuthStateCookie,
+  setOAuthStateCookie
 } from '../helpers/cookie.helper.js';
 import {
   buildGitHubAuthorizationUrl,
   buildGoogleAuthorizationUrl,
   fetchGitHubProfile,
   fetchGoogleProfile,
-  type OAuthProfile,
+  type OAuthProfile
 } from '../helpers/oauth.helper.js';
 import { getRequestContext, readCookie } from '../helpers/request.helper.js';
 import type { CredCoreDeps, CredOAuthProvider } from '../types.js';
@@ -37,16 +34,15 @@ const readQueryString = (value: unknown): string | undefined =>
 
 export const createOAuthController = (
   config: ResolvedCredExpressConfig,
-  deps: CredCoreDeps,
+  deps: CredCoreDeps
 ): CredOAuthController => {
   const authConfig = createCoreAuthConfig(config);
   const providerOptions = {
     backendUrl: config.backendUrl,
-    basePath: config.basePath,
+    basePath: config.basePath
   };
 
-  const loginRedirect = (error: string): string =>
-    `${config.clientUrl}/login?error=${error}`;
+  const loginRedirect = (error: string): string => `${config.clientUrl}/login?error=${error}`;
 
   const start =
     (provider: CredOAuthProvider): RequestHandler =>
@@ -72,7 +68,7 @@ export const createOAuthController = (
   const fetchProfile = (
     provider: CredOAuthProvider,
     credentials: CredOAuthProviderConfig,
-    code: string,
+    code: string
   ): Promise<OAuthProfile> =>
     provider === 'google'
       ? fetchGoogleProfile(credentials, providerOptions, code)
@@ -113,10 +109,7 @@ export const createOAuthController = (
       try {
         profile = await fetchProfile(provider, credentials, code);
       } catch (error) {
-        config.logger.error(
-          `@cred-kit/express: ${provider} OAuth authentication failed`,
-          error,
-        );
+        config.logger.error(`@cred-kit/express: ${provider} OAuth authentication failed`, error);
         res.redirect(loginRedirect(`${provider}_auth_failed`));
         return;
       }
@@ -129,10 +122,10 @@ export const createOAuthController = (
             email: profile.email,
             displayName: profile.displayName,
             avatar: profile.avatar,
-            isEmailVerified: profile.isEmailVerified,
+            isEmailVerified: profile.isEmailVerified
           },
           deps,
-          config.core,
+          config.core
         );
 
         const result = await completeOAuthCallback(
@@ -141,13 +134,13 @@ export const createOAuthController = (
               id: user.id,
               email: user.email,
               username: user.username,
-              provider: user.provider,
+              provider: user.provider
             },
-            provider,
+            provider
           },
           deps,
           authConfig,
-          getRequestContext(req),
+          getRequestContext(req)
         );
 
         // A callback is reached through a cross-site redirect, so the auth
@@ -156,10 +149,7 @@ export const createOAuthController = (
 
         res.redirect(`${config.clientUrl}/auth/callback`);
       } catch (error) {
-        config.logger.error(
-          `@cred-kit/express: ${provider} OAuth callback failed`,
-          error,
-        );
+        config.logger.error(`@cred-kit/express: ${provider} OAuth callback failed`, error);
         res.redirect(loginRedirect('oauth_failed'));
       }
     };
@@ -168,6 +158,6 @@ export const createOAuthController = (
     startGoogle: start('google'),
     callbackGoogle: callback('google'),
     startGitHub: start('github'),
-    callbackGitHub: callback('github'),
+    callbackGitHub: callback('github')
   };
 };

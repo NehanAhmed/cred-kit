@@ -21,15 +21,14 @@ export type AuthErrorCode =
   | 'OAUTH_INVALID_USER'
   | 'SOCIAL_LOGIN_ACCOUNT'
   | 'INVALID_CURRENT_PASSWORD'
-  | 'DUPLICATE_KEY'
-  ;
+  | 'DUPLICATE_KEY';
 
 export class AuthError extends Error {
   constructor(
     public readonly code: AuthErrorCode,
     message: string,
     public readonly statusCode: number = 400,
-    public readonly metadata?: Record<string, unknown>,
+    public readonly metadata?: Record<string, unknown>
   ) {
     super(message);
     this.name = 'AuthError';

@@ -8,7 +8,7 @@ const seedLogs = async (deps: ReturnType<typeof makeDeps>, userId: string, count
       user: userId,
       action: 'login',
       status: 'success',
-      metadata: { index: i },
+      metadata: { index: i }
     });
   }
 };
@@ -41,11 +41,11 @@ describe('getAuditLogs', () => {
 
     const page1 = await getAuditLogs(
       { userId: 'user-1', page: 1, limit: 2 },
-      { auditDatabase: deps.audit },
+      { auditDatabase: deps.audit }
     );
     const page3 = await getAuditLogs(
       { userId: 'user-1', page: 3, limit: 2 },
-      { auditDatabase: deps.audit },
+      { auditDatabase: deps.audit }
     );
 
     expect(page1.logs).toHaveLength(2);
@@ -66,7 +66,7 @@ describe('getAuditLogs', () => {
       userAgent: null,
       provider: null,
       metadata: { index },
-      createdAt: new Date(base + offset),
+      createdAt: new Date(base + offset)
     });
     deps.audit.logs.push(entry(0, 0), entry(1, 10), entry(2, 20));
 
@@ -81,7 +81,7 @@ describe('getAuditLogs', () => {
 
     const clamped = await getAuditLogs(
       { userId: 'user-1', page: 0, limit: 500 },
-      { auditDatabase: deps.audit },
+      { auditDatabase: deps.audit }
     );
 
     expect(clamped.pagination).toEqual({ page: 1, limit: 100, total: 5, totalPages: 1 });
@@ -94,7 +94,7 @@ describe('getAuditLogs', () => {
 
     const result = await getAuditLogs(
       { userId: 'user-1', page: 2.9, limit: 2.9 },
-      { auditDatabase: deps.audit },
+      { auditDatabase: deps.audit }
     );
 
     expect(result.pagination.page).toBe(2);
@@ -109,7 +109,7 @@ describe('getAuditLogs', () => {
 
     const result = await getAuditLogs(
       { userId: 'user-1', page: Number.NaN, limit: Number.POSITIVE_INFINITY },
-      { auditDatabase: deps.audit },
+      { auditDatabase: deps.audit }
     );
 
     expect(result.pagination).toEqual({ page: 1, limit: 20, total: 25, totalPages: 2 });
@@ -124,7 +124,7 @@ describe('getAuditLogs', () => {
     for (const page of [1, 2, 3, 4]) {
       const result = await getAuditLogs(
         { userId: 'user-1', page: page + 0.5, limit: 3.5 },
-        { auditDatabase: deps.audit },
+        { auditDatabase: deps.audit }
       );
 
       expect(result.pagination.limit).toBe(3);

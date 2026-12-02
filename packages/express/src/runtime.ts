@@ -55,7 +55,7 @@ export interface CredCoreRuntime {
  * released before the error is rethrown so a retry does not leak connections.
  */
 export const createCoreRuntime = async (
-  config: ResolvedCredExpressConfig,
+  config: ResolvedCredExpressConfig
 ): Promise<CredCoreRuntime> => {
   let storage: MongooseStorage | undefined;
   let mail: EmailService | undefined;
@@ -69,7 +69,7 @@ export const createCoreRuntime = async (
       database = {
         user: storage.user,
         refreshToken: storage.refreshToken,
-        audit: storage.auditLogs,
+        audit: storage.auditLogs
       };
     } else {
       database = config.database.adapters;
@@ -87,7 +87,7 @@ export const createCoreRuntime = async (
       userDatabase: database.user,
       refreshTokenDatabase: database.refreshToken,
       auditDatabase: database.audit,
-      email,
+      email
     };
 
     let closed = false;
@@ -103,7 +103,7 @@ export const createCoreRuntime = async (
         if (storage) resources.push(storage);
 
         await closeResources(resources);
-      },
+      }
     };
   } catch (error) {
     const resources: ClosableResource[] = [];
