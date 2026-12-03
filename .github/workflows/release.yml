@@ -47,9 +47,9 @@ jobs:
 
       - uses: changesets/action@v2
         with:
-          publish: pnpm release
-          title: "chore: version packages"
-          commit: "chore: version packages"
+          publish-script: pnpm release
+          pr-title: "chore: version packages"
+          commit-message: "chore: version packages"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
