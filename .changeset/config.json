@@ -12,7 +12,8 @@
   "commit": true,
   "ignore": [
     "cred-testing",
-    "demo"
+    "demo",
+    "cred-site"
   ],
   "fixed": [],
   "linked": [],
