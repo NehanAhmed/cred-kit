@@ -1,14 +1,22 @@
+import { FeaturesSection } from '@/components/site/features-section';
 import { HeroPane } from '@/components/site/hero-pane';
+import { ReadmeSection } from '@/components/site/readme-section';
 import { SectionHeader } from '@/components/site/section-header';
 import { Shell } from '@/components/site/shell';
 import { TabBar } from '@/components/site/tab-bar';
 import { sections } from '@/content/site';
 
+const partTwoIds = new Set(['code', 'architecture', 'scope']);
+const partTwoSections = sections.filter((section) => partTwoIds.has(section.id));
+
 export default function Home() {
   return (
     <Shell pane={<HeroPane />}>
       <TabBar />
-      {sections.map((section, index) => (
+      <ReadmeSection />
+      <FeaturesSection />
+
+      {partTwoSections.map((section) => (
         <section
           key={section.id}
           id={section.id}
@@ -19,7 +27,7 @@ export default function Home() {
             <SectionHeader
               id={`${section.id}-title`}
               title={section.label}
-              index={index + 1}
+              index={sections.findIndex((item) => item.id === section.id) + 1}
               total={sections.length}
             />
             <p className="font-mono text-xs text-faint">Section placeholder</p>

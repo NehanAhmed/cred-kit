@@ -7,3 +7,5 @@ export const installCommands = {
 export type PackageManager = keyof typeof installCommands;
 
 export const packageManagers = ['pnpm', 'npm', 'yarn'] as const;
+
+export const installFooter = 'Node.js 22+ · ESM only · MongoDB';

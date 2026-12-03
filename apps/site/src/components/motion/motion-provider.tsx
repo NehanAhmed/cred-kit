@@ -13,7 +13,12 @@ const reveal = (batch: Element[]) =>
     ease: motion.ease.out,
     stagger: motion.stagger.base,
     overwrite: true,
-    onComplete: () => gsap.set(batch, { clearProps: 'transform' })
+    onComplete: () => {
+      // Drop the declarative hook first, otherwise the CSS hidden state
+      // re-applies its translateY as soon as inline transforms are cleared.
+      batch.forEach((element) => element.removeAttribute('data-reveal'));
+      gsap.set(batch, { clearProps: 'transform,opacity' });
+    }
   });
 
 /**

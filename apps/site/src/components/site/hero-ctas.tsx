@@ -1,21 +1,30 @@
 'use client';
 
+import type { MouseEvent } from 'react';
 import { IconArrowRight, IconBrandGithub } from '@tabler/icons-react';
 
 import { Button } from '@/components/ui/button';
 import { hero } from '@/content/hero';
 import { track } from '@/lib/analytics';
 import { links } from '@/lib/links';
+import { prefersReducedMotion } from '@/lib/motion';
 
 export function HeroCtas() {
-  const handleGetStarted = () => {
+  const handleGetStarted = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
     track('cta_click', { id: 'hero_get_started' });
 
     const installBlock = document.getElementById('install-block');
-    const activeTab = installBlock?.querySelector<HTMLElement>(
-      '[role="tab"][aria-selected="true"]'
-    );
+    if (!installBlock) return;
+
+    const activeTab = installBlock.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+
+    installBlock.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'start'
+    });
     activeTab?.focus({ preventScroll: true });
+    window.history.replaceState(null, '', '#install-block');
   };
 
   return (

@@ -18,3 +18,12 @@ export const sections = [
 
 export type Section = (typeof sections)[number];
 export type SectionId = Section['id'];
+
+/** Sentence-case titles for section headers (tab labels stay uppercase). */
+export const sectionTitles: Record<SectionId, string> = {
+  readme: 'README',
+  features: 'Features',
+  code: 'Mount it',
+  architecture: 'Architecture',
+  scope: 'Scope & status'
+};

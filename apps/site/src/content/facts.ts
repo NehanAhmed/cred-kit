@@ -1,3 +1,5 @@
+export const factsLabel = 'IN THE REPO';
+
 export type Fact = {
   readonly value: string;
   readonly label: string;
