@@ -1,9 +1,25 @@
+import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 
 import { GeistSans } from 'geist/font/sans';
 import { GeistMono } from 'geist/font/mono';
 
+import { TooltipProvider } from '@/components/ui/tooltip';
+
 import './globals.css';
+
+export const metadata: Metadata = {
+  title: 'cred-kit — Drop-in authentication for Express',
+  description:
+    'Framework-agnostic auth core with an Express 5 router: verified-email signup, rotating refresh tokens, OAuth, CSRF, rate limits and audit logs. Open source, MIT.'
+};
+
+export const viewport: Viewport = {
+  themeColor: '#000000',
+  colorScheme: 'dark'
+};
+
+const motionScript = `try{if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.classList.add('motion-ok')}}catch(e){}`;
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
@@ -12,7 +28,18 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       className={`dark ${GeistSans.variable} ${GeistMono.variable}`}
       suppressHydrationWarning
     >
-      <body>{children}</body>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: motionScript }} />
+      </head>
+      <body className="min-h-svh">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+        >
+          Skip to content
+        </a>
+        <TooltipProvider>{children}</TooltipProvider>
+      </body>
     </html>
   );
 }

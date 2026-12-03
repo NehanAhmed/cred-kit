@@ -1,2 +1,254 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
+
+@custom-variant dark (&:is(.dark *)); /* kept for shadcn compatibility; site is dark-only */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --background: #000000;
+  --foreground: #fafaf9;
+  --card: #000000;
+  --card-foreground: #fafaf9;
+  --popover: #0c0a09;
+  --popover-foreground: #fafaf9;
+  --code: #0c0a09; /* code & trace surfaces (derived) */
+
+  /* Actions */
+  --primary: #fafaf9;
+  --primary-foreground: #1c1917;
+  --secondary: #292524;
+  --secondary-foreground: #fafaf9;
+  --accent: #292524; /* shadcn hover surface (not the brand accent) */
+  --accent-foreground: #fafaf9;
+  --destructive: #82181a; /* fill only; never as text on black */
+
+  /* Text */
+  --muted: #292524;
+  --muted-foreground: #a6a09b; /* body/secondary text  (≈ 8.6:1 on #000) */
+  --text-faint: #8a837d; /* indices, labels that carry meaning (≈ 5.6:1) */
+
+  /* Lines & focus */
+  --border: #292524; /* passive hairlines */
+  --border-strong: #44403c; /* interactive outlines, hover borders */
+  --input: #292524;
+  --ring: #79716b; /* focus ring, decoration only */
+
+  /* Brand accent (cred-kit) */
+  --brand: #c2cb6e;
+  --brand-foreground: #1c1917;
+  --brand-muted: rgb(194 203 110 / 0.14);
+
+  /* Callout accents */
+  --info: #2b7fff;
+  --warn: #ff6900;
+  --error: #fb2c36;
+  --success: #00c950;
+
+  /* Radius */
+  --radius: 0.25rem;
+
+  /* Shadows (derived; used only on interactive/floating elements) */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.6);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.6), 0 1px 2px -1px rgb(0 0 0 / 0.6);
+  --shadow-md: 0 4px 8px -2px rgb(0 0 0 / 0.7), 0 2px 4px -2px rgb(0 0 0 / 0.6);
+  --shadow-lg: 0 10px 20px -4px rgb(0 0 0 / 0.75), 0 4px 8px -4px rgb(0 0 0 / 0.6);
+  --shadow-xl: 0 20px 40px -8px rgb(0 0 0 / 0.8), 0 8px 16px -6px rgb(0 0 0 / 0.6);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-code: var(--code);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--text-faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-muted: var(--brand-muted);
+  --color-info: var(--info);
+  --color-warn: var(--warn);
+  --color-error: var(--error);
+  --color-success: var(--success);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: calc(var(--radius) - 1px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scroll-padding-top: 3rem;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background: var(--brand);
+    color: var(--brand-foreground);
+  }
+}
+
+@layer utilities {
+  .bg-grid {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--border) 60%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--border) 60%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 32px 32px;
+  }
+  .bg-grid-small {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--border) 40%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--border) 40%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 8px 8px;
+  }
+  .bg-dot {
+    background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1px);
+    background-size: 16px 16px;
+  }
+  .mask-fade-radial {
+    mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
+  }
+  .mask-fade-y {
+    mask-image: linear-gradient(to bottom, #000 60%, transparent);
+  }
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Motion: hidden-until-revealed states exist only when JS opted in (design §9.3) */
+.motion-ok [data-reveal] {
+  opacity: 0;
+  transform: translateY(12px);
+}
+.motion-ok [data-rule] {
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+.motion-ok [data-hero-line] {
+  transform: translateY(105%); /* inside overflow-hidden wrappers */
+}
+.motion-ok [data-hero-intro] {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.caret {
+  animation: caret 1.1s steps(1) infinite;
+}
+
+/* Shiki output: line wrappers become CSS-counter line numbers (design §7.5) */
+.code-block pre {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+}
+.code-block code {
+  display: block;
+  counter-reset: line;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 24px;
+}
+.code-block .line {
+  position: relative;
+  display: block;
+  min-height: 24px;
+  padding-left: 2.5rem;
+}
+.code-block .line::before {
+  counter-increment: line;
+  content: counter(line);
+  position: absolute;
+  left: 0;
+  width: 2rem;
+  text-align: right;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .caret {
+    animation: none;
+    opacity: 1;
+  }
+  .motion-ok [data-reveal],
+  .motion-ok [data-hero-intro] {
+    opacity: 1;
+    transform: none;
+  }
+  .motion-ok [data-rule],
+  .motion-ok [data-hero-line] {
+    transform: none;
+  }
+}
