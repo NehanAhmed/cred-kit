@@ -67,13 +67,13 @@
     "@cred-kit/core": "workspace:*"
   },
   "peerDependencies": {
-    "mongoose": "^9.11.4"
+    "mongoose": "^9.12.2"
   },
   "devDependencies": {
     "@cred-kit/core": "workspace:*",
     "@types/node": "^26.6.6",
     "eslint": "^10.15.0",
-    "mongoose": "^9.11.4",
+    "mongoose": "^9.12.2",
     "mongodb-memory-server": "^11.2.0",
     "tsdown": "^0.23.7",
     "typescript": "^6.0.3",
