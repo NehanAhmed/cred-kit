@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { AnalyticsListener } from './analytics-listener';
 import { TopBar } from './top-bar';
 
 type ShellProps = {
@@ -19,6 +20,7 @@ export function Shell({ pane, children }: ShellProps) {
           </div>
         </div>
       </main>
+      <AnalyticsListener />
     </>
   );
 }

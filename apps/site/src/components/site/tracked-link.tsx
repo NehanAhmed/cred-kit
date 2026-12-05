@@ -1,8 +1,6 @@
-'use client';
-
 import type { ComponentProps, ReactNode } from 'react';
 
-import { track, type AnalyticsEvent, type AnalyticsEvents } from '@/lib/analytics';
+import type { AnalyticsEvent, AnalyticsEvents } from '@/lib/analytics';
 
 type TrackedLinkProps<E extends AnalyticsEvent> = Omit<ComponentProps<'a'>, 'onClick'> & {
   event: E;
@@ -11,6 +9,10 @@ type TrackedLinkProps<E extends AnalyticsEvent> = Omit<ComponentProps<'a'>, 'onC
   children: ReactNode;
 };
 
+/**
+ * Server-rendered link. The delegated AnalyticsListener in the shell
+ * picks up `data-track` and forwards it to `track()` on click.
+ */
 export function TrackedLink<E extends AnalyticsEvent>({
   event,
   eventProps,
@@ -22,7 +24,8 @@ export function TrackedLink<E extends AnalyticsEvent>({
     <a
       {...props}
       {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : null)}
-      onClick={() => track(event, eventProps)}
+      data-track={event}
+      data-track-props={JSON.stringify(eventProps)}
     >
       {children}
     </a>

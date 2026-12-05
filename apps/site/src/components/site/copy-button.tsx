@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconCheck, IconCopy } from '@tabler/icons-react';
 
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { gsap } from '@/lib/gsap';
 import { prefersReducedMotion } from '@/lib/motion';
 import { cn } from '@/lib/utils';
@@ -96,27 +96,29 @@ export function CopyButton({ value, className, onCopy }: CopyButtonProps) {
 
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label="Copy"
-            onClick={handleCopy}
-            className={cn(
-              'relative inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none',
-              className
-            )}
-          >
-            <span ref={copyIcon} className="absolute inline-flex">
-              <IconCopy size={16} stroke={1.5} aria-hidden="true" />
-            </span>
-            <span ref={checkIcon} className="absolute inline-flex opacity-0">
-              <IconCheck size={16} stroke={1.5} aria-hidden="true" />
-            </span>
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{copied ? 'Copied' : 'Copy'}</TooltipContent>
-      </Tooltip>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="Copy"
+              onClick={handleCopy}
+              className={cn(
+                'relative inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none',
+                className
+              )}
+            >
+              <span ref={copyIcon} className="absolute inline-flex">
+                <IconCopy size={16} stroke={1.5} aria-hidden="true" />
+              </span>
+              <span ref={checkIcon} className="absolute inline-flex opacity-0">
+                <IconCheck size={16} stroke={1.5} aria-hidden="true" />
+              </span>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{copied ? 'Copied' : 'Copy'}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       <span aria-live="polite" className="sr-only">
         {copied ? 'Copied' : ''}
       </span>

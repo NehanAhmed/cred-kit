@@ -5,7 +5,6 @@ import { GeistSans } from 'geist/font/sans';
 import { GeistMono } from 'geist/font/mono';
 
 import { MotionProvider } from '@/components/motion/motion-provider';
-import { TooltipProvider } from '@/components/ui/tooltip';
 
 import './globals.css';
 
@@ -39,7 +38,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         >
           Skip to content
         </a>
-        <TooltipProvider>{children}</TooltipProvider>
+        {children}
         <MotionProvider />
       </body>
     </html>
