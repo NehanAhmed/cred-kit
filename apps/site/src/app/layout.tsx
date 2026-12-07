@@ -6,13 +6,32 @@ import { GeistMono } from 'geist/font/mono';
 import Script from 'next/script';
 
 import { MotionProvider } from '@/components/motion/motion-provider';
+import { site } from '@/content/site';
+import { siteUrl } from '@/lib/site-url';
 
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'cred-kit — Drop-in authentication for Express',
-  description:
-    'Framework-agnostic auth core with an Express 5 router: verified-email signup, rotating refresh tokens, OAuth, CSRF, rate limits and audit logs. Open source, MIT.'
+  metadataBase: new URL(siteUrl),
+  title: site.title,
+  description: site.description,
+  applicationName: site.name,
+  alternates: {
+    canonical: '/'
+  },
+  openGraph: {
+    type: 'website',
+    locale: 'en_US',
+    url: '/',
+    siteName: site.name,
+    title: site.title,
+    description: site.description
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: site.title,
+    description: site.description
+  }
 };
 
 export const viewport: Viewport = {
