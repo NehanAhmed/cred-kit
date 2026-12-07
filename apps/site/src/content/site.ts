@@ -19,9 +19,6 @@ export const sections = [
 export type Section = (typeof sections)[number];
 export type SectionId = Section['id'];
 
-/** Temporary copy for the Part 2 placeholders. */
-export const partTwoStubText = 'Built in part 2';
-
 /** Sentence-case titles for section headers (tab labels stay uppercase). */
 export const sectionTitles: Record<SectionId, string> = {
   readme: 'README',

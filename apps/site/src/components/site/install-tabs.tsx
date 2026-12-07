@@ -2,15 +2,9 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
-import { CopyButton } from '@/components/site/copy-button';
+import { CommandLine } from '@/components/site/command-line';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  installCommands,
-  installFooter,
-  packageManagers,
-  type PackageManager
-} from '@/content/install';
-import { track } from '@/lib/analytics';
+import { installFooter, packageManagers, type PackageManager } from '@/content/install';
 import { gsap } from '@/lib/gsap';
 import {
   getPackageManager,
@@ -103,20 +97,7 @@ export function InstallTabs() {
 
         {packageManagers.map((manager) => (
           <TabsContent key={manager} value={manager} className="m-0">
-            <div className="flex items-center gap-3 px-3 py-3">
-              <div ref={command} className="min-w-0 flex-1 overflow-x-auto">
-                <code className="block font-mono text-[13px] leading-6 whitespace-nowrap">
-                  <span className="text-brand">{manager}</span>
-                  <span className="text-foreground">
-                    {installCommands[manager].slice(manager.length)}
-                  </span>
-                </code>
-              </div>
-              <CopyButton
-                value={installCommands[manager]}
-                onCopy={() => track('install_copy', { pm: manager, placement: 'readme' })}
-              />
-            </div>
+            <CommandLine placement="readme" pm={manager} codeRef={command} className="px-3 py-3" />
           </TabsContent>
         ))}
       </Tabs>

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { IconCheck, IconCopy } from '@tabler/icons-react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { copyText } from '@/lib/clipboard';
 import { gsap } from '@/lib/gsap';
 import { prefersReducedMotion } from '@/lib/motion';
 import { cn } from '@/lib/utils';
@@ -13,36 +14,6 @@ type CopyButtonProps = {
   className?: string;
   onCopy?: () => void;
 };
-
-async function writeToClipboard(value: string): Promise<boolean> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(value);
-      return true;
-    } catch {
-      // Fall through to the hidden-textarea fallback (non-secure contexts).
-    }
-  }
-
-  const textarea = document.createElement('textarea');
-  textarea.value = value;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.top = '-9999px';
-  textarea.style.opacity = '0';
-  document.body.appendChild(textarea);
-  textarea.select();
-
-  let copied = false;
-  try {
-    copied = document.execCommand('copy');
-  } catch {
-    copied = false;
-  }
-
-  document.body.removeChild(textarea);
-  return copied;
-}
 
 export function CopyButton({ value, className, onCopy }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
@@ -80,7 +51,7 @@ export function CopyButton({ value, className, onCopy }: CopyButtonProps) {
   };
 
   const handleCopy = async () => {
-    const ok = await writeToClipboard(value);
+    const ok = await copyText(value);
     if (!ok) return;
 
     setCopied(true);
