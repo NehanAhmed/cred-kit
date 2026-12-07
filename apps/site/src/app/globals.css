@@ -180,6 +180,16 @@
   transform: translateY(12px);
 }
 
+/* Architecture diagram (design §9.4 M8) */
+.motion-ok [data-arch-box] {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.motion-ok [data-arch-edge] {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+
 @keyframes caret {
   50% {
     opacity: 0;
@@ -250,5 +260,13 @@
   .motion-ok [data-rule],
   .motion-ok [data-hero-line] {
     transform: none;
+  }
+  .motion-ok [data-arch-box] {
+    opacity: 1;
+    transform: none;
+  }
+  .motion-ok [data-arch-edge] {
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
   }
 }

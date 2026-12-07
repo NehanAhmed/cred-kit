@@ -1,3 +1,4 @@
+import { ArchitectureSection } from '@/components/site/architecture-section';
 import { CodeSection } from '@/components/site/code-section';
 import { FeaturesSection } from '@/components/site/features-section';
 import { HeroPane } from '@/components/site/hero-pane';
@@ -14,8 +15,7 @@ export default function Home() {
       <FeaturesSection />
 
       <CodeSection />
-      {/* PART2: replace with the Architecture section. */}
-      <PartTwoStub id="architecture" />
+      <ArchitectureSection />
       {/* PART2: replace with the Scope & status section. */}
       <PartTwoStub id="scope" />
     </Shell>
