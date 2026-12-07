@@ -1,7 +1,8 @@
+import type { CodeTabId } from '@/content/code';
 import type { PackageManager } from '@/content/install';
 import type { SectionId } from '@/content/site';
 
-export type CodeTabId = 'mount' | 'database' | 'email' | 'oauth' | 'rate-limits' | 'guard';
+export type { CodeTabId };
 
 export type AnalyticsEvents = {
   install_copy: { pm: PackageManager; placement: 'readme' | 'final_cta' };

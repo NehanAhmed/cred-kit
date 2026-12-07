@@ -1,3 +1,4 @@
+import { CodeSection } from '@/components/site/code-section';
 import { FeaturesSection } from '@/components/site/features-section';
 import { HeroPane } from '@/components/site/hero-pane';
 import { PartTwoStub } from '@/components/site/part-two-stub';
@@ -12,8 +13,7 @@ export default function Home() {
       <ReadmeSection />
       <FeaturesSection />
 
-      {/* PART2: replace with the Mount it section. */}
-      <PartTwoStub id="code" />
+      <CodeSection />
       {/* PART2: replace with the Architecture section. */}
       <PartTwoStub id="architecture" />
       {/* PART2: replace with the Scope & status section. */}

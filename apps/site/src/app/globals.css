@@ -195,6 +195,7 @@
   margin: 0;
   padding: 0;
   background: transparent !important;
+  white-space: normal;
 }
 .code-block code {
   display: block;
@@ -202,12 +203,14 @@
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 24px;
+  white-space: normal;
 }
 .code-block .line {
   position: relative;
   display: block;
   min-height: 24px;
   padding-left: 2.5rem;
+  white-space: pre;
 }
 .code-block .line::before {
   counter-increment: line;
