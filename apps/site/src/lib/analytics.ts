@@ -17,13 +17,24 @@ export type AnalyticsEvents = {
 
 export type AnalyticsEvent = keyof AnalyticsEvents;
 
+type PlausibleProps = Record<string, string>;
+
+declare global {
+  interface Window {
+    plausible?: (event: string, options?: { props?: PlausibleProps }) => void;
+  }
+}
+
 /**
- * Analytics abstraction. No-op until a provider is wired in Part 2
- * (`NEXT_PUBLIC_ANALYTICS=plausible|vercel`). No cookies, no banner.
+ * Privacy-friendly analytics abstraction. `none` (the default) is a no-op;
+ * `plausible` forwards to the script loaded by the root layout. No cookies,
+ * no banner, and nothing runs during SSR.
  */
+const provider = process.env.NEXT_PUBLIC_ANALYTICS ?? 'none';
+
 export function track<E extends AnalyticsEvent>(event: E, props?: AnalyticsEvents[E]): void {
-  // Provider wiring arrives in Part 2; keeping this a no-op keeps the page
-  // script-free and privacy-safe by default.
-  void event;
-  void props;
+  if (typeof window === 'undefined') return;
+  if (provider !== 'plausible') return;
+
+  window.plausible?.(event, props ? { props: props as PlausibleProps } : undefined);
 }
