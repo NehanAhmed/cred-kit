@@ -24,7 +24,7 @@ export default function NotFound() {
       />
 
       <div className="relative flex w-full max-w-[520px] flex-col items-center">
-        <Logo size={28} />
+        <Logo size={32} />
 
         <p className="mt-10 font-mono text-xs tracking-[0.2em] text-faint uppercase">Error 404</p>
         <h1 className="mt-3 text-3xl font-medium tracking-tight text-foreground sm:text-4xl">

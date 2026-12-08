@@ -9,40 +9,15 @@ export const alt = 'cred-kit — Drop-in authentication for Express';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
-const [sansMedium, monoRegular] = await Promise.all([
+const [sansMedium, monoRegular, serifRegular] = await Promise.all([
   readFile(join(process.cwd(), 'node_modules/geist/dist/fonts/geist-sans/Geist-Medium.ttf')),
-  readFile(join(process.cwd(), 'node_modules/geist/dist/fonts/geist-mono/GeistMono-Regular.ttf'))
+  readFile(join(process.cwd(), 'node_modules/geist/dist/fonts/geist-mono/GeistMono-Regular.ttf')),
+  readFile(join(process.cwd(), 'src/fonts/InstrumentSerif-Regular.ttf'))
 ]);
 
 const foreground = '#FAFAF9';
 const muted = '#A8A29E';
 const border = '#292524';
-
-function Mark() {
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: 40, height: 40 }}>
-      <div
-        style={{
-          width: 10,
-          height: 32,
-          borderLeft: `3px solid ${foreground}`,
-          borderTop: `3px solid ${foreground}`,
-          borderBottom: `3px solid ${foreground}`
-        }}
-      />
-      <div style={{ width: 7, height: 7, borderRadius: 999, background: foreground }} />
-      <div
-        style={{
-          width: 10,
-          height: 32,
-          borderRight: `3px solid ${foreground}`,
-          borderTop: `3px solid ${foreground}`,
-          borderBottom: `3px solid ${foreground}`
-        }}
-      />
-    </div>
-  );
-}
 
 export default function OpengraphImage() {
   return new ImageResponse(
@@ -60,11 +35,15 @@ export default function OpengraphImage() {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <Mark />
-          <div style={{ fontFamily: 'Geist Mono', fontSize: 26, letterSpacing: '-0.02em' }}>
-            cred-kit
-          </div>
+        <div
+          style={{
+            fontFamily: 'Instrument Serif',
+            fontSize: 44,
+            lineHeight: 1,
+            letterSpacing: '-0.01em'
+          }}
+        >
+          cred-kit
         </div>
         <div
           style={{
@@ -116,7 +95,8 @@ export default function OpengraphImage() {
       ...size,
       fonts: [
         { name: 'Geist', data: sansMedium, style: 'normal', weight: 500 },
-        { name: 'Geist Mono', data: monoRegular, style: 'normal', weight: 400 }
+        { name: 'Geist Mono', data: monoRegular, style: 'normal', weight: 400 },
+        { name: 'Instrument Serif', data: serifRegular, style: 'normal', weight: 400 }
       ]
     }
   );
