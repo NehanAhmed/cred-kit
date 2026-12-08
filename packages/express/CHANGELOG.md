@@ -1,5 +1,18 @@
 # @cred-kit/express
 
+## 0.3.0
+
+### Minor Changes
+
+- [#45](https://github.com/NehanAhmed/cred-kit/pull/45) [`0b86a10`](https://github.com/NehanAhmed/cred-kit/commit/0b86a10ac7374b13035fd54348d64dfccc031d51) Thanks [@NehanAhmed](https://github.com/NehanAhmed)! - d
+
+### Patch Changes
+
+- Updated dependencies [[`0b86a10`](https://github.com/NehanAhmed/cred-kit/commit/0b86a10ac7374b13035fd54348d64dfccc031d51)]:
+  - @cred-kit/core@0.2.0
+  - @cred-kit/mongo-storage@0.2.0
+  - @cred-kit/smtp@0.3.0
+
 ## 0.2.1
 
 ### Patch Changes

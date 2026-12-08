@@ -1,5 +1,11 @@
 # @cred-kit/core
 
+## 0.2.0
+
+### Minor Changes
+
+- [#45](https://github.com/NehanAhmed/cred-kit/pull/45) [`0b86a10`](https://github.com/NehanAhmed/cred-kit/commit/0b86a10ac7374b13035fd54348d64dfccc031d51) Thanks [@NehanAhmed](https://github.com/NehanAhmed)! - d
+
 ## 0.1.2
 
 ### Patch Changes
