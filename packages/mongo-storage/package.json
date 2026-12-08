@@ -1,6 +1,6 @@
 {
   "name": "@cred-kit/mongo-storage",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MongoDB/Mongoose storage adapters for cred-kit authentication data: users, refresh tokens, and audit logs.",
   "keywords": [
     "cred-kit",
