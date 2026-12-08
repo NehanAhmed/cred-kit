@@ -1,11 +1,15 @@
 # cred-site
 
 Marketing site for cred-kit. A single-page Next.js App Router app (Tailwind CSS v4, shadcn/ui,
-GSAP) that lives inside the repo's Turborepo as the private workspace package `cred-site`.
+GSAP) inside the repo's Turborepo as the private workspace package `cred-site`. It is a static
+marketing page: no API routes, no database, no auth.
 
-## Development
+## Run
+
+From the repository root:
 
 ```bash
+pnpm install
 pnpm --filter cred-site dev      # http://localhost:3100
 pnpm --filter cred-site build
 pnpm --filter cred-site start    # http://localhost:3100
@@ -13,21 +17,104 @@ pnpm --filter cred-site lint
 pnpm --filter cred-site typecheck
 ```
 
+The production server is the only one used for Lighthouse and audit runs. There is no test suite
+for this app; correctness is checked with `build`, `lint`, `typecheck`, and the manual passes in
+`prd.md §7`.
+
 ## Environment
 
 Copy `.env.example` to `.env.local` and adjust:
 
-| Variable                       | Purpose                                                       |
-| ------------------------------ | ------------------------------------------------------------- |
-| `NEXT_PUBLIC_SITE_URL`         | Canonical origin used for metadata, sitemap and OG images     |
-| `NEXT_PUBLIC_ANALYTICS`        | `none` \| `plausible` \| `vercel`; defaults to `none` (no-op) |
-| `NEXT_PUBLIC_PLAUSIBLE_DOMAIN` | Required only when `NEXT_PUBLIC_ANALYTICS=plausible`          |
+| Variable                       | Purpose                                                      |
+| ------------------------------ | ------------------------------------------------------------ |
+| `NEXT_PUBLIC_SITE_URL`         | Canonical origin for metadata, sitemap, robots and OG images |
+| `NEXT_PUBLIC_ANALYTICS`        | `none` (default) or `plausible`; anything else stays a no-op |
+| `NEXT_PUBLIC_PLAUSIBLE_DOMAIN` | Required only when `NEXT_PUBLIC_ANALYTICS=plausible`         |
+
+The production domain is still owner-supplied. Until it is set, `siteUrl` falls back to
+`http://localhost:3100`. Vercel Analytics is intentionally **not** implemented; it needs an owner
+decision and the `@vercel/analytics` dependency.
+
+## Layout
+
+| Path                     | Contents                                                                                                                                           |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/app/`               | `layout.tsx`, `page.tsx`, `not-found.tsx`, and metadata routes (`robots.ts`, `sitemap.ts`, `icon.svg`, `opengraph-image.tsx`, `twitter-image.tsx`) |
+| `src/components/site/`   | Page sections and primitives; server components unless a browser API or animation needs a client boundary                                          |
+| `src/components/motion/` | `MotionProvider` (reveal system) and `HeroIntro`                                                                                                   |
+| `src/components/ui/`     | shadcn/ui primitives (`button`, `tabs`, `tooltip`)                                                                                                 |
+| `src/content/`           | Every string and data table on the page                                                                                                            |
+| `src/lib/`               | Analytics, links, clipboard, install store, Shiki highlighting, site URL, GSAP/motion helpers                                                      |
+
+## Where to change things
+
+- **Copy and data** — `src/content/*.ts`: `hero.ts`, `site.ts`, `features.ts`, `code.ts`,
+  `architecture.ts`, `scope.ts`, `install.ts`, `adapters.ts`, `facts.ts`. No page copy belongs in a
+  component.
+- **External URLs** — `src/lib/links.ts` only. Do not inline URLs in components.
+- **Metadata** — title/description in `src/content/site.ts`, consumed by `src/app/layout.tsx`.
+  Canonical origin comes from `src/lib/site-url.ts` (`siteUrl`, `absoluteUrl`) and is shared with
+  `robots.ts` and `sitemap.ts`.
+- **OG / Twitter image** — `src/app/opengraph-image.tsx`; `twitter-image.tsx` re-exports it so both
+  routes serve the same PNG. It reads Geist TTFs from `node_modules/geist`.
+- **Facts strip** — `src/content/facts.ts`, with a `verify:` comment above each value.
+- **Analytics** — `src/lib/analytics.ts` (typed `track` + Plausible provider) and the `<Script>` in
+  `src/app/layout.tsx`. Event names/props are mapped in `structure.md §14`.
+
+## Motion architecture
+
+- One `MotionProvider` owns all scroll reveals. Server components only add `data-reveal`,
+  `data-reveal-group`, or `data-rule`; the provider batches them with `ScrollTrigger.batch`.
+- Elements start hidden only when the inline script has added `.motion-ok`, which it skips for
+  `prefers-reduced-motion: reduce`. Reduced motion, no JS, and the 3-second safety net all render
+  everything visible.
+- `HeroIntro` runs a small GSAP timeline after fonts are ready (≤ 400 ms wait). The hero subhead is
+  deliberately **not** animated: it is the above-the-fold LCP element, so it paints immediately.
+- `src/lib/motion.ts` holds the shared durations/eases; code tab and architecture animations read
+  from it. `will-change` is not used.
+- Shiki runs on the server only; highlighted HTML is passed into the client tab component as
+  `ReactNode` panels.
+
+## Verifying facts
+
+Run these from the repository root before launch and update `src/content/facts.ts`/comments:
+
+```bash
+pnpm test                                              # test suites + file totals
+git grep -n "app\.\(get\|post\|put\|patch\|delete\)" -- packages/express/src/router.ts
+npm view @cred-kit/core version                        # repeat for express, mongo-storage, smtp
+git grep -n -i -E "better.?auth|trusted by|testimonial|sha-256|all sessions|stars|downloads" -- apps/site/src
+```
+
+The page must not print package versions. Publish status belongs in the launch report, not the UI.
+
+## Security and SEO
+
+- Security headers are set in `next.config.ts` for all routes: `X-Content-Type-Options`,
+  `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`. **There is no CSP** — the inline
+  motion script, JSON-LD block, and optional Plausible script need nonce/hash work first.
+- `robots.ts` allows all crawlers and links the sitemap; `sitemap.ts` contains the single page.
+  The root layout owns canonical/OG/Twitter metadata; the 404 page sets `noindex` via Next and a
+  `null` canonical.
+- Analytics defaults to the no-op provider, which makes zero network requests and sets no cookies.
+
+## Known follow-ups / owner decisions
+
+- Production domain (`NEXT_PUBLIC_SITE_URL`).
+- Real brand mark — the current mark is the placeholder from `design.md §7.9` and is repeated in
+  `logo.tsx`, `icon.svg`, and the OG image.
+- Analytics provider: Vercel was not implemented and needs explicit approval.
+- CSP with nonces/hashes.
+- A real docs site; "Docs" currently links to the package README on GitHub.
+- Performance: first-load JS is ~227 kB gzipped (target ~130 kB) and Lighthouse mobile TBT is above
+  150 ms. The LCP element is the hero subhead; simulated Lighthouse adds a font-swap penalty on top
+  of first paint. Track these as follow-ups rather than silently declaring the PRD numbers met.
 
 ## Specs
 
-The product and design specs live outside this app:
+The product, structure, design, and phased build instructions live next to this README:
 
-- `specs/prd.md` — goals, constraints, content integrity rules
-- `specs/structure.md` — page structure and verbatim copy
-- `specs/design.md` — design tokens, typography and motion
-- `specs/00-scaffold-project.md` — this scaffold phase
+- `prd.md` — goals, constraints, content-integrity rules, owner questions
+- `structure.md` — page structure, order, and verbatim copy
+- `design.md` — tokens, typography, components, motion, accessibility
+- `../../specs/02-building-second-part.md` — phases for the code/architecture/scope/CTA work

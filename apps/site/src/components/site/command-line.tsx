@@ -31,7 +31,7 @@ export function CommandLine({ placement, pm, className, codeRef }: CommandLinePr
 
   return (
     <div className={cn('flex items-center gap-3', className)}>
-      <div ref={codeRef} className="min-w-0 flex-1 overflow-x-auto">
+      <div ref={codeRef} tabIndex={0} className="min-w-0 flex-1 overflow-x-auto">
         <code className="block font-mono text-[13px] leading-6 whitespace-nowrap">
           <span className="text-brand">{active}</span>
           <span className="text-foreground">{command.slice(active.length)}</span>

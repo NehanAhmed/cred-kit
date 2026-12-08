@@ -27,7 +27,10 @@ export function AdaptersStrip() {
         </TrackedLink>
       </div>
 
-      <div className="mt-3 flex scrollbar-none gap-2 overflow-x-auto pb-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_1.5rem),transparent)] max-sm:pr-4">
+      <div
+        tabIndex={0}
+        className="mt-3 flex scrollbar-none gap-2 overflow-x-auto pb-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_1.5rem),transparent)] max-sm:pr-4"
+      >
         {adapters.map((adapter) => (
           <Chip
             key={adapter.name}

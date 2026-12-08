@@ -105,13 +105,9 @@ export function MotionProvider() {
       start();
     }
 
-    const onLoad = () => ScrollTrigger.refresh();
-    window.addEventListener('load', onLoad);
-
     return () => {
       cancelled = true;
       window.clearTimeout(safety);
-      window.removeEventListener('load', onLoad);
       revert?.();
     };
   }, []);

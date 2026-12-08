@@ -6,8 +6,8 @@ export type Fact = {
 };
 
 export const facts: readonly Fact[] = [
-  // verify: `pnpm test` totals — core 138, mongo-storage 187, smtp 77, express 46 (448).
-  { value: '448', label: 'tests' },
+  // verify: `pnpm test` totals — core 139, mongo-storage 187, smtp 77, express 46 (449).
+  { value: '449', label: 'tests' },
   // verify: packages/{core,express,mongo-storage,smtp}
   { value: '4', label: 'packages' },
   // verify: packages/express/src/router.ts

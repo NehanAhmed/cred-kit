@@ -31,7 +31,11 @@ export async function CodeBlock({
         <span className="font-mono text-xs text-faint">{filename}</span>
         {action}
       </div>
-      <div className="overflow-x-auto p-4" dangerouslySetInnerHTML={{ __html: html }} />
+      <div
+        tabIndex={0}
+        className="overflow-x-auto p-4"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
     </div>
   );
 }

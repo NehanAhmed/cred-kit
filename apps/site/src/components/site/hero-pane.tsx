@@ -62,14 +62,7 @@ export function HeroPane() {
             ))}
           </h1>
 
-          <p
-            data-hero-intro
-            data-hero-subhead
-            data-reveal-manual
-            className="max-w-[44ch] text-base leading-7 text-muted-foreground"
-          >
-            {hero.subhead}
-          </p>
+          <p className="max-w-[44ch] text-base leading-7 text-muted-foreground">{hero.subhead}</p>
 
           <HeroCtas />
         </div>

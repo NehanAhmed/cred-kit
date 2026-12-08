@@ -29,7 +29,6 @@ export function HeroIntro() {
       const logo = q('[data-hero-logo]');
       const pill = q('[data-hero-pill]');
       const lines = q('[data-hero-line]');
-      const subhead = q('[data-hero-subhead]');
       const ctas = q('[data-hero-cta]');
       const trace = q('[data-hero-trace]');
 
@@ -40,15 +39,16 @@ export function HeroIntro() {
 
       timeline.to(logo, { opacity: 1, y: 0, duration: 0.35 }, 0);
       timeline.to(pill, { opacity: 1, y: 0, duration: 0.35 }, 0.1);
+      // The subhead is the largest above-the-fold element. It stays visible
+      // from first paint so the intro never delays LCP (design §9.6).
       timeline.fromTo(
         lines,
         { yPercent: 105, y: 0 },
         { yPercent: 0, y: 0, duration: 0.7, stagger: 0.06, ease: motion.ease.expo },
         0.25
       );
-      timeline.to(subhead, { opacity: 1, y: 0, duration: 0.35 }, 0.55);
-      timeline.to(ctas, { opacity: 1, y: 0, duration: 0.35, stagger: 0.05 }, 0.65);
-      timeline.to(trace, { opacity: 1, y: 0, duration: 0.35 }, 0.8);
+      timeline.to(ctas, { opacity: 1, y: 0, duration: 0.35, stagger: 0.05 }, 0.55);
+      timeline.to(trace, { opacity: 1, y: 0, duration: 0.35 }, 0.7);
     };
 
     const fonts = document.fonts?.ready ?? Promise.resolve();
