@@ -20,3 +20,4 @@ export function SectionHeader({ id, title, index, total }: SectionHeaderProps) {
     </div>
   );
 }
+  
