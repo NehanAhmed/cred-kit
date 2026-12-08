@@ -53,6 +53,7 @@ an HTTP-level Vitest suite that mounts the router with in-memory adapter fakes.
 
 ## Overview
 
+
 cred-kit is not a standalone authentication server. It is a set of packages that you mount inside
 your own Node.js application. `@cred-kit/core` owns the authentication rules — password hashing,
 verified email flows, token rotation, account lockout, OAuth account linking, profiles, and audit
