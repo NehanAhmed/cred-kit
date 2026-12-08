@@ -1,9 +1,9 @@
 {
   "name": "@cred-kit/core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Framework-agnostic, storage-agnostic authentication core for Node.js: registration, verified email login, rotating refresh tokens with reuse detection, OAuth account linking, profiles, and audit logging.",
   "keywords": [
-    "cred",
+    "cred-kit",
     "auth",
     "authentication",
     "jwt",
@@ -30,14 +30,14 @@
   ],
   "license": "MIT",
   "author": "NehanAhmed (https://github.com/NehanAhmed)",
- "repository": {
+  "repository": {
     "type": "git",
-    "url": "git+https://github.com/NehanAhmed/cred.git",
+    "url": "git+https://github.com/NehanAhmed/cred-kit.git",
     "directory": "packages/core"
   },
-  "homepage": "https://github.com/NehanAhmed/cred/tree/main/packages/core#readme",
+  "homepage": "https://github.com/NehanAhmed/cred-kit/tree/main/packages/core#readme",
   "bugs": {
-    "url": "https://github.com/NehanAhmed/cred/issues"
+    "url": "https://github.com/NehanAhmed/cred-kit/issues"
   },
   "type": "module",
   "main": "dist/index.mjs",
@@ -55,17 +55,21 @@
     "README.md"
   ],
   "sideEffects": false,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "build": "tsdown",
+   "build": "tsdown",
+    "dev": "tsdown --watch",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc --noEmit"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepack": "pnpm build"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

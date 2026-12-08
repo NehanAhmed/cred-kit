@@ -1,9 +1,9 @@
 {
   "name": "@cred-kit/mongo-storage",
-  "version": "0.1.1",
-  "description": "MongoDB/Mongoose storage adapters for Cred authentication data: users, refresh tokens, and audit logs.",
+  "version": "0.1.2",
+  "description": "MongoDB/Mongoose storage adapters for cred-kit authentication data: users, refresh tokens, and audit logs.",
   "keywords": [
-    "cred",
+    "cred-kit",
     "auth",
     "authentication",
     "authorization",
@@ -26,12 +26,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NehanAhmed/cred.git",
+    "url": "git+https://github.com/NehanAhmed/cred-kit.git",
     "directory": "packages/mongo-storage"
   },
-  "homepage": "https://github.com/NehanAhmed/cred/tree/main/packages/mongo-storage#readme",
+  "homepage": "https://github.com/NehanAhmed/cred-kit/tree/main/packages/mongo-storage#readme",
   "bugs": {
-    "url": "https://github.com/NehanAhmed/cred/issues"
+    "url": "https://github.com/NehanAhmed/cred-kit/issues"
   },
   "type": "module",
   "main": "./dist/index.mjs",
@@ -58,20 +58,22 @@
     "dev": "tsdown --watch",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc --noEmit",
-    "prepublishOnly": "pnpm build",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@cred-kit/core": "workspace:*"
   },
   "peerDependencies": {
-    "@cred-kit/core": "workspace:*",
-    "mongoose": "^9.7.0"
+    "mongoose": "^9.11.4"
   },
   "devDependencies": {
     "@cred-kit/core": "workspace:*",
     "@types/node": "^26.6.6",
     "eslint": "^10.15.0",
-    "mongoose": "^9.7.0",
+    "mongoose": "^9.11.4",
     "mongodb-memory-server": "^11.2.0",
     "tsdown": "^0.23.7",
     "typescript": "^6.0.3",

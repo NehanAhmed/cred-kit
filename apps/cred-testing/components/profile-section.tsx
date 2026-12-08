@@ -193,7 +193,10 @@ function UpdateProfileTab() {
           bio: p.bio ?? "",
           phoneNumber: p.phoneNumber ?? "",
           gender: (p.gender ?? undefined) as
-            "male" | "female" | "other" | undefined,
+            | "male"
+            | "female"
+            | "other"
+            | undefined,
         })
         toast.success("Profile loaded into form")
       } else {

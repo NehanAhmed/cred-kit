@@ -8,7 +8,7 @@ import type {
   CreateUserInput,
   EmailAdapter,
   RefreshTokenDatabaseAdapter,
-  UserDatabaseAdapter,
+  UserDatabaseAdapter
 } from '../types/deps.types.js';
 
 // `generateAccessToken` rejects secrets shorter than 32 characters, so the
@@ -28,7 +28,8 @@ export function matchesFilter(record: unknown, filter: unknown): boolean {
       const ops = value as Record<string, unknown>;
       return Object.entries(ops).every(([op, operand]) => {
         switch (op) {
-          case '$ne': return current !== operand;
+          case '$ne':
+            return current !== operand;
           case '$gt':
           case '$gte':
           case '$lt':
@@ -37,22 +38,31 @@ export function matchesFilter(record: unknown, filter: unknown): boolean {
             // values of the same kind as the operand (dates or numbers).
             if (current instanceof Date && operand instanceof Date) {
               switch (op) {
-                case '$gt': return current > operand;
-                case '$gte': return current >= operand;
-                case '$lt': return current < operand;
-                case '$lte': return current <= operand;
+                case '$gt':
+                  return current > operand;
+                case '$gte':
+                  return current >= operand;
+                case '$lt':
+                  return current < operand;
+                case '$lte':
+                  return current <= operand;
               }
             }
             if (typeof current === 'number' && typeof operand === 'number') {
               switch (op) {
-                case '$gt': return current > operand;
-                case '$gte': return current >= operand;
-                case '$lt': return current < operand;
-                case '$lte': return current <= operand;
+                case '$gt':
+                  return current > operand;
+                case '$gte':
+                  return current >= operand;
+                case '$lt':
+                  return current < operand;
+                case '$lte':
+                  return current <= operand;
               }
             }
             return false;
-          default: return false;
+          default:
+            return false;
         }
       });
     }
@@ -82,7 +92,7 @@ export function buildUser(input: Partial<CreateUserInput> = {}, id: string): Use
     lastLogin: null,
     lastIp: null,
     createdAt: now,
-    updatedAt: now,
+    updatedAt: now
   };
 }
 
@@ -138,12 +148,11 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
     return user;
   }
 
-  async findOneByTwoConditions(filter1: Partial<User>, filter2: Partial<User>): Promise<User | null> {
-    return (
-      this.users.find(
-        (u) => matchesFilter(u, filter1) || matchesFilter(u, filter2),
-      ) ?? null
-    );
+  async findOneByTwoConditions(
+    filter1: Partial<User>,
+    filter2: Partial<User>
+  ): Promise<User | null> {
+    return this.users.find((u) => matchesFilter(u, filter1) || matchesFilter(u, filter2)) ?? null;
   }
 
   async incrementLoginAttempts(id: string): Promise<number> {
@@ -192,7 +201,7 @@ export class FakeRefreshTokenDatabase implements RefreshTokenDatabaseAdapter {
 
   async findOneAndUpdate(
     condition: Partial<RefreshToken>,
-    updation: Partial<RefreshToken>,
+    updation: Partial<RefreshToken>
   ): Promise<StoredToken | null> {
     const token = this.tokens.find((t) => matchesFilter(t, condition));
     if (!token) return null;
@@ -224,13 +233,16 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
       provider: null,
       metadata: null,
       ...audit,
-      createdAt: new Date(),
+      createdAt: new Date()
     };
     this.logs.push(entry);
     return entry;
   }
 
-  async find(filter: AuditLogFilter, options: { skip: number; limit: number }): Promise<StoredAuditLog[]> {
+  async find(
+    filter: AuditLogFilter,
+    options: { skip: number; limit: number }
+  ): Promise<StoredAuditLog[]> {
     return this.logs
       .filter((log) => (filter.user === undefined ? true : log.user === filter.user))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -238,9 +250,8 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
   }
 
   async count(filter: AuditLogFilter): Promise<number> {
-    return this.logs.filter(
-      (log) => (filter.user === undefined ? true : log.user === filter.user),
-    ).length;
+    return this.logs.filter((log) => (filter.user === undefined ? true : log.user === filter.user))
+      .length;
   }
 }
 
@@ -273,6 +284,6 @@ export function makeDeps(): TestDeps {
     users: new FakeUserDatabase(),
     tokens: new FakeRefreshTokenDatabase(),
     audit: new FakeAuditDatabase(),
-    email: new FakeEmail(),
+    email: new FakeEmail()
   };
 }

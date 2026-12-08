@@ -6,15 +6,14 @@
   "changelog": [
     "@changesets/changelog-github",
     {
-      "repo": "NehanAhmed/cred"
+      "repo": "NehanAhmed/cred-kit"
     }
   ],
   "commit": true,
   "ignore": [
     "cred-testing",
     "demo",
-    "@cred-kit/shared",
-    "@cred-kit/config"
+    "cred-site"
   ],
   "fixed": [],
   "linked": [],

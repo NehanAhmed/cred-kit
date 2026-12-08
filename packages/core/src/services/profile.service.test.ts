@@ -1,11 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import bcrypt from 'bcryptjs';
-import {
-  getProfile,
-  updateProfile,
-  updatePassword,
-  deleteAccount,
-} from './profile.service.js';
+import { getProfile, updateProfile, updatePassword, deleteAccount } from './profile.service.js';
 import { DuplicateKeyError } from '../errors/duplicate-key-error.js';
 import { makeDeps } from '../__tests__/fakes.js';
 
@@ -22,7 +17,7 @@ beforeEach(async () => {
     bio: 'Original bio',
     phoneNumber: '1234567890',
     gender: 'male',
-    isVerified: true,
+    isVerified: true
   });
   userId = user.id;
 });
@@ -34,7 +29,11 @@ describe('getProfile', () => {
   it('returns the user without the password', async () => {
     const result = await getProfile({ userId }, { userDatabase: deps.users });
 
-    expect(result).toMatchObject({ id: userId, username: 'profileuser', email: 'profile@example.com' });
+    expect(result).toMatchObject({
+      id: userId,
+      username: 'profileuser',
+      email: 'profile@example.com'
+    });
     expect('password' in result).toBe(false);
   });
 
@@ -43,7 +42,7 @@ describe('getProfile', () => {
 
     await expect(getProfile({ userId }, { userDatabase: deps.users })).rejects.toMatchObject({
       code: 'USER_NOT_FOUND',
-      statusCode: 404,
+      statusCode: 404
     });
   });
 });
@@ -54,21 +53,26 @@ describe('getProfile', () => {
 describe('updateProfile', () => {
   it('updates all provided fields and audits the success', async () => {
     const result = await updateProfile(
-      { username: 'updateduser', bio: 'Updated bio text', phoneNumber: '0987654321', gender: 'female' },
+      {
+        username: 'updateduser',
+        bio: 'Updated bio text',
+        phoneNumber: '0987654321',
+        gender: 'female'
+      },
       { userId, ip: '127.0.0.1', userAgent: 'test-agent' },
-      { userDatabase: deps.users, auditDatabase: deps.audit },
+      { userDatabase: deps.users, auditDatabase: deps.audit }
     );
 
     expect(result).toMatchObject({
       username: 'updateduser',
       bio: 'Updated bio text',
       phoneNumber: '0987654321',
-      gender: 'female',
+      gender: 'female'
     });
     expect('password' in result).toBe(false);
 
     expect(deps.audit.logs).toEqual([
-      expect.objectContaining({ user: userId, action: 'profile_update', status: 'success' }),
+      expect.objectContaining({ user: userId, action: 'profile_update', status: 'success' })
     ]);
   });
 
@@ -76,7 +80,7 @@ describe('updateProfile', () => {
     const result = await updateProfile(
       { username: 'newname' },
       { userId },
-      { userDatabase: deps.users },
+      { userDatabase: deps.users }
     );
 
     expect(result.username).toBe('newname');
@@ -88,7 +92,11 @@ describe('updateProfile', () => {
     await deps.users.delete(userId);
 
     await expect(
-      updateProfile({ username: 'test' }, { userId, ip: '127.0.0.1' }, { userDatabase: deps.users, auditDatabase: deps.audit }),
+      updateProfile(
+        { username: 'test' },
+        { userId, ip: '127.0.0.1' },
+        { userDatabase: deps.users, auditDatabase: deps.audit }
+      )
     ).rejects.toMatchObject({ code: 'USER_NOT_FOUND', statusCode: 404 });
 
     expect(deps.audit.logs).toEqual([
@@ -96,8 +104,8 @@ describe('updateProfile', () => {
         user: userId,
         action: 'profile_update',
         status: 'failure',
-        metadata: { reason: 'User not found' },
-      }),
+        metadata: { reason: 'User not found' }
+      })
     ]);
   });
 
@@ -107,11 +115,15 @@ describe('updateProfile', () => {
 
     try {
       await expect(
-        updateProfile({ username: 'taken' }, { userId }, { userDatabase: deps.users, auditDatabase: deps.audit }),
+        updateProfile(
+          { username: 'taken' },
+          { userId },
+          { userDatabase: deps.users, auditDatabase: deps.audit }
+        )
       ).rejects.toMatchObject({
         code: 'DUPLICATE_KEY',
         statusCode: 400,
-        message: 'username is already taken',
+        message: 'username is already taken'
       });
 
       expect(deps.audit.logs).toEqual([
@@ -119,8 +131,8 @@ describe('updateProfile', () => {
           user: userId,
           action: 'profile_update',
           status: 'failure',
-          metadata: { reason: 'username is already taken' },
-        }),
+          metadata: { reason: 'username is already taken' }
+        })
       ]);
     } finally {
       updateSpy.mockRestore();
@@ -132,7 +144,11 @@ describe('updateProfile', () => {
 
     try {
       await expect(
-        updateProfile({ username: 'test' }, { userId }, { userDatabase: deps.users, auditDatabase: deps.audit }),
+        updateProfile(
+          { username: 'test' },
+          { userId },
+          { userDatabase: deps.users, auditDatabase: deps.audit }
+        )
       ).rejects.toThrow('boom');
 
       expect(deps.audit.logs).toHaveLength(0);
@@ -145,19 +161,19 @@ describe('updateProfile', () => {
     await deps.users.create({
       username: 'taken',
       email: 'taken@example.com',
-      password: 'hashed-password',
+      password: 'hashed-password'
     });
 
     await expect(
       updateProfile(
         { username: 'taken' },
         { userId },
-        { userDatabase: deps.users, auditDatabase: deps.audit },
-      ),
+        { userDatabase: deps.users, auditDatabase: deps.audit }
+      )
     ).rejects.toMatchObject({
       code: 'DUPLICATE_KEY',
       statusCode: 400,
-      message: 'username is already taken',
+      message: 'username is already taken'
     });
   });
 });
@@ -170,7 +186,7 @@ describe('updatePassword', () => {
   const passwordDeps = () => ({
     userDatabase: deps.users,
     refreshTokenDatabase: deps.tokens,
-    auditDatabase: deps.audit,
+    auditDatabase: deps.audit
   });
 
   it('changes the password, revokes refresh tokens, and audits the success', async () => {
@@ -179,13 +195,13 @@ describe('updatePassword', () => {
       user: userId,
       family: 'family-1',
       expiresAt: new Date(Date.now() + 60_000),
-      consumed: false,
+      consumed: false
     });
 
     const result = await updatePassword(
       { currentPassword: CURRENT_PASSWORD, newPassword },
       { userId, ip: '127.0.0.1', userAgent: 'test-agent' },
-      passwordDeps(),
+      passwordDeps()
     );
 
     expect('password' in result).toBe(false);
@@ -196,20 +212,22 @@ describe('updatePassword', () => {
     expect(deps.tokens.tokens).toHaveLength(0);
 
     expect(deps.audit.logs).toEqual([
-      expect.objectContaining({ user: userId, action: 'password_change', status: 'success' }),
+      expect.objectContaining({ user: userId, action: 'password_change', status: 'success' })
     ]);
   });
 
   it('leaves the password unchanged when token revocation fails so the change can be retried', async () => {
-    const revokeSpy = vi.spyOn(deps.tokens, 'deleteMany').mockRejectedValueOnce(new Error('token store down'));
+    const revokeSpy = vi
+      .spyOn(deps.tokens, 'deleteMany')
+      .mockRejectedValueOnce(new Error('token store down'));
 
     try {
       await expect(
         updatePassword(
           { currentPassword: CURRENT_PASSWORD, newPassword },
           { userId },
-          passwordDeps(),
-        ),
+          passwordDeps()
+        )
       ).rejects.toThrow('token store down');
 
       const user = deps.users.users.find((u) => u.id === userId)!;
@@ -223,7 +241,7 @@ describe('updatePassword', () => {
     await updatePassword(
       { currentPassword: CURRENT_PASSWORD, newPassword },
       { userId },
-      passwordDeps(),
+      passwordDeps()
     );
 
     const user = deps.users.users.find((u) => u.id === userId)!;
@@ -235,8 +253,8 @@ describe('updatePassword', () => {
       updatePassword(
         { currentPassword: 'WrongPass1', newPassword },
         { userId, ip: '127.0.0.1' },
-        passwordDeps(),
-      ),
+        passwordDeps()
+      )
     ).rejects.toMatchObject({ code: 'INVALID_CURRENT_PASSWORD', statusCode: 400 });
 
     const user = deps.users.users.find((u) => u.id === userId)!;
@@ -247,8 +265,8 @@ describe('updatePassword', () => {
         user: userId,
         action: 'password_change',
         status: 'failure',
-        metadata: { reason: 'Incorrect current password' },
-      }),
+        metadata: { reason: 'Incorrect current password' }
+      })
     ]);
   });
 
@@ -261,8 +279,8 @@ describe('updatePassword', () => {
       updatePassword(
         { currentPassword: CURRENT_PASSWORD, newPassword },
         { userId, ip: '127.0.0.1' },
-        passwordDeps(),
-      ),
+        passwordDeps()
+      )
     ).rejects.toMatchObject({ code: 'SOCIAL_LOGIN_ACCOUNT', statusCode: 400 });
 
     expect(deps.audit.logs).toEqual([
@@ -270,8 +288,8 @@ describe('updatePassword', () => {
         user: userId,
         action: 'password_change',
         status: 'failure',
-        metadata: { reason: 'Social login account', provider: 'google' },
-      }),
+        metadata: { reason: 'Social login account', provider: 'google' }
+      })
     ]);
   });
 
@@ -282,8 +300,8 @@ describe('updatePassword', () => {
       updatePassword(
         { currentPassword: CURRENT_PASSWORD, newPassword },
         { userId, ip: '127.0.0.1' },
-        passwordDeps(),
-      ),
+        passwordDeps()
+      )
     ).rejects.toMatchObject({ code: 'USER_NOT_FOUND', statusCode: 404 });
 
     expect(deps.audit.logs).toEqual([
@@ -291,8 +309,8 @@ describe('updatePassword', () => {
         user: userId,
         action: 'password_change',
         status: 'failure',
-        metadata: { reason: 'User not found' },
-      }),
+        metadata: { reason: 'User not found' }
+      })
     ]);
   });
 });
@@ -307,30 +325,32 @@ describe('deleteAccount', () => {
       user: userId,
       family: 'family-1',
       expiresAt: new Date(Date.now() + 60_000),
-      consumed: false,
+      consumed: false
     });
 
     await deleteAccount(
       { userId, ip: '127.0.0.1', userAgent: 'test-agent' },
-      { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit },
+      { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit }
     );
 
     expect(deps.users.users).toHaveLength(0);
     expect(deps.tokens.tokens).toHaveLength(0);
     expect(deps.audit.logs).toEqual([
-      expect.objectContaining({ user: userId, action: 'account_deletion', status: 'success' }),
+      expect.objectContaining({ user: userId, action: 'account_deletion', status: 'success' })
     ]);
   });
 
   it('does not audit account deletion as successful when the delete fails', async () => {
-    const deleteSpy = vi.spyOn(deps.users, 'delete').mockRejectedValueOnce(new Error('delete failed'));
+    const deleteSpy = vi
+      .spyOn(deps.users, 'delete')
+      .mockRejectedValueOnce(new Error('delete failed'));
 
     try {
       await expect(
         deleteAccount(
           { userId },
-          { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit },
-        ),
+          { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit }
+        )
       ).rejects.toThrow('delete failed');
 
       expect(deps.audit.logs).toHaveLength(0);
@@ -345,8 +365,8 @@ describe('deleteAccount', () => {
     await expect(
       deleteAccount(
         { userId },
-        { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit },
-      ),
+        { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit }
+      )
     ).rejects.toMatchObject({ code: 'USER_NOT_FOUND', statusCode: 404 });
 
     expect(deps.audit.logs).toHaveLength(0);

@@ -384,9 +384,10 @@ describe('createRefreshTokenAdapter', () => {
     ])('updates the first matching document for %s', async (_label, condition) => {
       await adapter.create(tokenInput());
 
-      await expect(
-        adapter.findOneAndUpdate(condition, { consumed: true })
-      ).resolves.toMatchObject({ token: 'hashed-token', consumed: true });
+      await expect(adapter.findOneAndUpdate(condition, { consumed: true })).resolves.toMatchObject({
+        token: 'hashed-token',
+        consumed: true
+      });
     });
 
     it('translates duplicate key violations on update', async () => {

@@ -1,9 +1,9 @@
 {
   "name": "@cred-kit/express",
-  "version": "0.2.0",
-  "description": "Express 5 adapter for Cred: mount one router to expose registration, login, OAuth, profile, and audit endpoints backed by @cred-kit/core.",
+  "version": "0.2.1",
+  "description": "Express 5 adapter for cred-kit: mount one router to expose registration, login, OAuth, profile, and audit endpoints backed by @cred-kit/core.",
   "keywords": [
-    "cred",
+    "cred-kit",
     "auth",
     "authentication",
     "express",
@@ -24,12 +24,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NehanAhmed/cred.git",
+    "url": "git+https://github.com/NehanAhmed/cred-kit.git",
     "directory": "packages/express"
   },
-  "homepage": "https://github.com/NehanAhmed/cred/tree/main/packages/express#readme",
+  "homepage": "https://github.com/NehanAhmed/cred-kit/tree/main/packages/express#readme",
   "bugs": {
-    "url": "https://github.com/NehanAhmed/cred/issues"
+    "url": "https://github.com/NehanAhmed/cred-kit/issues"
   },
   "type": "module",
   "main": "./dist/index.mjs",
@@ -67,15 +67,15 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
+    "@cred-kit/core": "workspace:*",
     "@cred-kit/mongo-storage": "workspace:*",
     "@cred-kit/smtp": "workspace:*"
   },
   "peerDependencies": {
-    "@cred-kit/core": "workspace:*",
     "cookie-parser": "^1.4.7",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "express-rate-limit": "^8.5.2",
-    "mongoose": "^9.7.0",
+    "mongoose": "^9.11.4",
     "nodemailer": "^10.5.0"
   },
   "devDependencies": {
@@ -86,9 +86,9 @@
     "@types/supertest": "^7.2.1",
     "cookie-parser": "^1.4.7",
     "eslint": "^10.15.0",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "express-rate-limit": "^8.5.2",
-    "mongoose": "^9.7.0",
+    "mongoose": "^9.11.4",
     "nodemailer": "^10.5.0",
     "supertest": "^7.3.2",
     "tsdown": "^0.23.7",

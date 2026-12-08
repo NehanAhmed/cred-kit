@@ -27,7 +27,7 @@ export class OAuthProviderError extends Error {
   constructor(
     public readonly provider: CredOAuthProvider,
     message: string,
-    options: { cause?: unknown } = {},
+    options: { cause?: unknown } = {}
   ) {
     super(`@cred-kit/express: ${provider} OAuth ${message}`, options);
     this.name = 'OAuthProviderError';
@@ -37,12 +37,12 @@ export class OAuthProviderError extends Error {
 const request = async (
   provider: CredOAuthProvider,
   url: string,
-  init: RequestInit,
+  init: RequestInit
 ): Promise<Response> => {
   try {
     return await fetch(url, {
       ...init,
-      signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS)
     });
   } catch (error) {
     throw new OAuthProviderError(provider, 'request failed', { cause: error });
@@ -52,7 +52,7 @@ const request = async (
 const readJson = async <T>(
   provider: CredOAuthProvider,
   label: string,
-  response: Response,
+  response: Response
 ): Promise<T> => {
   if (!response.ok) {
     throw new OAuthProviderError(provider, `${label} failed with status ${response.status}`);
@@ -68,7 +68,7 @@ const readJson = async <T>(
 export const buildGoogleAuthorizationUrl = (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  state: string,
+  state: string
 ): string => {
   const url = new URL(GOOGLE_AUTHORIZE_URL);
   url.search = new URLSearchParams({
@@ -78,7 +78,7 @@ export const buildGoogleAuthorizationUrl = (
     scope: 'openid email profile',
     state,
     access_type: 'online',
-    prompt: 'select_account',
+    prompt: 'select_account'
   }).toString();
 
   return url.toString();
@@ -87,14 +87,14 @@ export const buildGoogleAuthorizationUrl = (
 export const buildGitHubAuthorizationUrl = (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  state: string,
+  state: string
 ): string => {
   const url = new URL(GITHUB_AUTHORIZE_URL);
   url.search = new URLSearchParams({
     client_id: credentials.clientId,
     redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'github'),
     scope: 'user:email',
-    state,
+    state
   }).toString();
 
   return url.toString();
@@ -103,27 +103,27 @@ export const buildGitHubAuthorizationUrl = (
 const exchangeGoogleCode = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string,
+  code: string
 ): Promise<string> => {
   const response = await request('google', GOOGLE_TOKEN_URL, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
-      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Type': 'application/x-www-form-urlencoded'
     },
     body: new URLSearchParams({
       client_id: credentials.clientId,
       client_secret: credentials.clientSecret,
       redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'google'),
       grant_type: 'authorization_code',
-      code,
-    }).toString(),
+      code
+    }).toString()
   });
 
   const data = await readJson<{ access_token?: unknown; error?: unknown }>(
     'google',
     'token exchange',
-    response,
+    response
   );
 
   if (typeof data.access_token !== 'string' || data.access_token === '') {
@@ -137,15 +137,15 @@ const exchangeGoogleCode = async (
 export const fetchGoogleProfile = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string,
+  code: string
 ): Promise<OAuthProfile> => {
   const accessToken = await exchangeGoogleCode(credentials, options, code);
 
   const response = await request('google', GOOGLE_USERINFO_URL, {
     headers: {
       Accept: 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
+      Authorization: `Bearer ${accessToken}`
+    }
   });
 
   const data = await readJson<{
@@ -177,33 +177,33 @@ export const fetchGoogleProfile = async (
     email,
     displayName,
     avatar,
-    isEmailVerified: email !== undefined && data.email_verified === true,
+    isEmailVerified: email !== undefined && data.email_verified === true
   };
 };
 
 const exchangeGitHubCode = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string,
+  code: string
 ): Promise<string> => {
   const response = await request('github', GITHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
-      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Type': 'application/x-www-form-urlencoded'
     },
     body: new URLSearchParams({
       client_id: credentials.clientId,
       client_secret: credentials.clientSecret,
       redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'github'),
-      code,
-    }).toString(),
+      code
+    }).toString()
   });
 
   const data = await readJson<{ access_token?: unknown; error?: unknown }>(
     'github',
     'token exchange',
-    response,
+    response
   );
 
   if (typeof data.access_token !== 'string' || data.access_token === '') {
@@ -217,8 +217,8 @@ const exchangeGitHubCode = async (
 const githubHeaders = (accessToken: string): Record<string, string> => ({
   Accept: 'application/vnd.github+json',
   Authorization: `Bearer ${accessToken}`,
-  'User-Agent': 'cred-express',
-  'X-GitHub-Api-Version': '2022-11-28',
+  'User-Agent': 'cred-kit-express',
+  'X-GitHub-Api-Version': '2022-11-28'
 });
 
 interface GitHubUserResponse {
@@ -242,7 +242,7 @@ interface GitHubEmailResponse {
 const fetchGitHubVerifiedEmail = async (accessToken: string): Promise<string | undefined> => {
   try {
     const response = await request('github', `${GITHUB_API_URL}/user/emails`, {
-      headers: githubHeaders(accessToken),
+      headers: githubHeaders(accessToken)
     });
 
     if (!response.ok) return undefined;
@@ -251,7 +251,7 @@ const fetchGitHubVerifiedEmail = async (accessToken: string): Promise<string | u
     if (!Array.isArray(emails)) return undefined;
 
     const entries = emails.filter(
-      (entry): entry is GitHubEmailResponse => typeof entry === 'object' && entry !== null,
+      (entry): entry is GitHubEmailResponse => typeof entry === 'object' && entry !== null
     );
     const selected =
       entries.find((entry) => entry.primary === true && entry.verified === true) ??
@@ -270,12 +270,12 @@ const fetchGitHubVerifiedEmail = async (accessToken: string): Promise<string | u
 export const fetchGitHubProfile = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string,
+  code: string
 ): Promise<OAuthProfile> => {
   const accessToken = await exchangeGitHubCode(credentials, options, code);
 
   const response = await request('github', `${GITHUB_API_URL}/user`, {
-    headers: githubHeaders(accessToken),
+    headers: githubHeaders(accessToken)
   });
 
   const data = await readJson<GitHubUserResponse>('github', 'user profile request', response);
@@ -286,7 +286,8 @@ export const fetchGitHubProfile = async (
 
   const profileId = String(data.id);
   const email = await fetchGitHubVerifiedEmail(accessToken);
-  const login = typeof data.login === 'string' && data.login.trim() !== '' ? data.login.trim() : undefined;
+  const login =
+    typeof data.login === 'string' && data.login.trim() !== '' ? data.login.trim() : undefined;
   const displayName =
     typeof data.name === 'string' && data.name.trim() !== ''
       ? data.name.trim()
@@ -302,6 +303,6 @@ export const fetchGitHubProfile = async (
     email,
     displayName,
     avatar,
-    isEmailVerified: email !== undefined,
+    isEmailVerified: email !== undefined
   };
 };

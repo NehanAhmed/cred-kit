@@ -6,15 +6,15 @@
 
 Registration · email verification · password login · rotating refresh tokens · OAuth account linking · profiles · audit logs.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/NehanAhmed/cred/blob/main/packages/core/package.json)
-[![ESM only](https://img.shields.io/badge/modules-ESM%20only-f9a03c)](https://github.com/NehanAhmed/cred/blob/main/packages/core/package.json)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://github.com/NehanAhmed/cred/blob/main/packages/core/package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://github.com/NehanAhmed/cred/blob/main/packages/core/package.json)
-[![Tested with Vitest](https://img.shields.io/badge/tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white)](https://github.com/NehanAhmed/cred/blob/main/packages/core/vitest.config.ts)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
+[![ESM only](https://img.shields.io/badge/modules-ESM%20only-f9a03c)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
+[![Tested with Vitest](https://img.shields.io/badge/tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/vitest.config.ts)
 
 </div>
 
-`@cred-kit/core` contains Cred's authentication domain logic as plain TypeScript functions. It hands you the hard parts of authentication — password hashing, verified email flows, single-use tokens, refresh-token rotation with reuse detection, account lockout, OAuth account linking, profile mutations, and audit events — while leaving the HTTP layer, database, mail transport, and OAuth strategy entirely to you.
+`@cred-kit/core` contains cred-kit's authentication domain logic as plain TypeScript functions. It hands you the hard parts of authentication — password hashing, verified email flows, single-use tokens, refresh-token rotation with reuse detection, account lockout, OAuth account linking, profile mutations, and audit events — while leaving the HTTP layer, database, mail transport, and OAuth strategy entirely to you.
 
 The package ships **no HTTP server, no database driver, no mailer, and no Passport strategy**. You implement three small adapter interfaces (a fourth is optional) and pass them into each service call. There are no classes, singletons, or module-level mutable state, and core never reads `process.env`.
 
@@ -42,6 +42,7 @@ Runtime dependencies are only `bcryptjs`, `jsonwebtoken`, and `zod`.
   - [Validators](#validators)
 - [Error handling](#error-handling)
 - [Security model](#security-model)
+- [Limitations](#limitations)
 - [Production checklist](#production-checklist)
 - [Testing](#testing)
 - [Project layout](#project-layout)
@@ -311,7 +312,7 @@ Config parameter positions vary by service — see the exact signatures in the [
 
 ## Adapter contracts
 
-Import the interfaces and error type from the package root. A complete reference implementation of all four adapters lives in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred/blob/main/packages/core/src/__tests__/fakes.ts).
+Import the interfaces and error type from the package root. A complete reference implementation of all four adapters lives in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/src/__tests__/fakes.ts).
 
 ### `UserDatabaseAdapter`
 
@@ -952,6 +953,14 @@ The values below are the shipped defaults and are enforced in code, not just doc
 
 ---
 
+## Limitations
+
+- **Verify email link is consumed but could be burned.** GET /auth/verify-email/:token consumes the token; mail scanners/Link previews can burn it
+
+- **No email verification resend route** Currently no email verification resend controller or route present.
+
+- **No Email change supported** No email change support for local and oauth accounts. 
+
 ## Production checklist
 
 - **Validate before calling services.** Use the exported schemas or your own rules. `register` will hash a 2-character password if you pass one, and `resetPassword` will accept it too.
@@ -981,7 +990,7 @@ pnpm test:watch  # watch mode
 
 Current state: **7 test files, 138 passing tests**, covering registration, verification, login and lockout, refresh rotation and replay races, password reset, OAuth linking and callbacks, profiles, audit pagination, token helpers, and every exported validator. If the counts drift, the tests in `src/**/*.test.ts` are the source of truth.
 
-The fakes in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred/blob/main/packages/core/src/__tests__/fakes.ts) are a working reference for adapter behavior, including `DuplicateKeyError` translation, query-operator matching, and newest-first audit pagination. Reuse that pattern to test your own adapter against the contracts above.
+The fakes in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/src/__tests__/fakes.ts) are a working reference for adapter behavior, including `DuplicateKeyError` translation, query-operator matching, and newest-first audit pagination. Reuse that pattern to test your own adapter against the contracts above.
 
 ---
 
@@ -1026,4 +1035,4 @@ Build output is `dist/index.mjs` plus `dist/index.d.mts`, generated by tsdown.
 
 ## License
 
-Released under the **MIT License**. See [`package.json`](https://github.com/NehanAhmed/cred/blob/main/packages/core/package.json) for the license identifier.
+Released under the **MIT License**. See [`package.json`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json) for the license identifier.

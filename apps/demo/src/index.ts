@@ -49,15 +49,15 @@ const cred = await credExpress({
     SMTP_USER,
     SMTP_PASS,
     EMAIL_FROM,
-    BACKEND_URL,
+    BACKEND_URL
   },
   jwtSecret: JWT_SECRET,
   clientUrl: CLIENT_URL,
-  backendUrl: BACKEND_URL,
+  backendUrl: BACKEND_URL
 });
 
 app.use('/api', cred);
 
 app.listen(PORT, () => {
-  console.log(`Cred demo listening on http://localhost:${PORT}/api`);
+  console.log(`cred-kit demo listening on http://localhost:${PORT}/api`);
 });

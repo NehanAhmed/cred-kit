@@ -8,16 +8,11 @@ export interface ApiResponse<T = null> {
   error?: string;
 }
 
-export const sendSuccess = <T>(
-  res: Response,
-  data: T,
-  message = 'Success',
-  status = 200,
-): void => {
+export const sendSuccess = <T>(res: Response, data: T, message = 'Success', status = 200): void => {
   res.status(status).json({
     success: true,
     message,
-    data,
+    data
   } satisfies ApiResponse<T>);
 };
 
@@ -25,12 +20,12 @@ export const sendError = <T = null>(
   res: Response,
   message = 'Something went wrong',
   status = 500,
-  data?: T,
+  data?: T
 ): void => {
   res.status(status).json({
     success: false,
     message,
     error: message,
-    ...(data === undefined ? {} : { data }),
+    ...(data === undefined ? {} : { data })
   } satisfies ApiResponse<T>);
 };

@@ -1,4 +1,4 @@
-# Contributing to Cred
+# Contributing to cred-kit
 
 ## Contents
 
@@ -20,7 +20,7 @@
 
 ## Welcome and scope
 
-Cred is an adapter-based authentication library for Node.js. The repository contains the
+cred-kit is an adapter-based authentication library for Node.js. The repository contains the
 framework-agnostic core, an Express 5 transport adapter, MongoDB storage adapters, and SMTP/Resend
 email adapters. See [README.md](./README.md) for the current package overview.
 
@@ -88,8 +88,8 @@ The repository has no `.nvmrc`; use the `engines.node` value above.
 Fork the repository on GitHub, then clone your fork:
 
 ```bash
-git clone https://github.com/NehanAhmed/cred.git
-cd cred
+git clone https://github.com/NehanAhmed/cred-kit.git
+cd cred-kit
 pnpm install --frozen-lockfile
 pnpm build
 ```
@@ -253,9 +253,11 @@ Requirements:
 - **Exports and packaging.** Export a factory from the package root, following
   `mongooseStorage` and `emailService`. Publish ESM (`dist/index.mjs` plus `dist/index.d.mts`),
   list `dist` and `README.md` in `files`, and set `publishConfig.access` to `public`.
-- **Peer dependencies.** Declare `@cred-kit/core` as a peer dependency and keep the driver or
-  transport library as a peer when the host should own its copy. The Mongoose adapter peers on
-  `mongoose`; the SMTP adapter peers on `nodemailer`. Do not depend on another adapter package.
+- **Dependencies.** Depend on `@cred-kit/core` at runtime — it supplies errors, audit actions, and
+  email templates, and stays in lockstep with the adapters. Keep the driver or transport library as
+  a peer when the host must own its copy: the Mongoose adapter peers on `mongoose` (a second copy
+  registers duplicate models), the SMTP adapter peers on `nodemailer`. Do not depend on another
+  adapter package.
 - **Tests.** There is no shared contract suite. Add Vitest tests that cover the adapter contract,
   including no-match behavior, atomic updates, and duplicate-key translation. For a database
   adapter, use `mongodb-memory-server` the way `@cred-kit/mongo-storage` does.
@@ -297,11 +299,11 @@ and CI pick it up.
 ## Reporting bugs and proposing features
 
 - Report bugs by opening an issue with the bug report template:
-  <https://github.com/NehanAhmed/cred/issues/new?template=bug_report.yml>. Include the package,
+  <https://github.com/NehanAhmed/cred-kit/issues/new?template=bug_report.yml>. Include the package,
   version, Node version, OS, adapters in use, reproduction steps, expected and actual behavior, and
   logs.
 - Propose features by opening an issue with the feature request template:
-  <https://github.com/NehanAhmed/cred/issues/new?template=feature_request.yml>.
+  <https://github.com/NehanAhmed/cred-kit/issues/new?template=feature_request.yml>.
 - Security vulnerabilities go through [SECURITY.md](./SECURITY.md), never a public issue.
 - For usage questions and other support, see [SUPPORT.md](./SUPPORT.md).
 
@@ -323,5 +325,5 @@ The same checklist appears in
 
 ## License
 
-Cred is licensed under the MIT License. See [LICENSE](./LICENSE). By contributing, you agree that
+cred-kit is licensed under the MIT License. See [LICENSE](./LICENSE). By contributing, you agree that
 your contributions are licensed under the same terms. There is no CLA or DCO requirement.
