@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="[https://ik.imagekit.io/td7wr0ax7o/cred-kit-banner.png](https://ik.imagekit.io/td7wr0ax7o/cred-kit-banner.png?updatedAt=1796795698984)" alt="cred-kit banner" width="100%">
+  <img src="https://ik.imagekit.io/td7wr0ax7o/cred-kit-banner.png" alt="cred-kit banner" width="100%">
 </p>
 
 <p align="center">
