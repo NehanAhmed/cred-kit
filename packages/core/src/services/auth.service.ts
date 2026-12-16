@@ -237,59 +237,6 @@ export async function login(
     );
     throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
-
-  if (user.lockoutUntil && user.lockoutUntil > new Date()) {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'Account locked' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
-    throw new AuthError(
-      'ACCOUNT_LOCKED',
-      'Account locked due to too many failed login attempts. Please try again later.',
-      401
-    );
-  }
-
-  if (user.provider !== 'local') {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: `Account uses ${user.provider} login`, provider: user.provider }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
-    throw new AuthError(
-      'INVALID_LOGIN_METHOD',
-      `This account uses ${user.provider} login. Please sign in with ${user.provider}.`,
-      400
-    );
-  }
-
-  if (!user.isVerified) {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'Email not verified' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
-    throw new AuthError('EMAIL_NOT_VERIFIED', 'Please verify your email first.', 401);
-  }
   const isPasswordValid = await bcrypt.compare(input.password, user.password);
 
   if (!isPasswordValid) {
@@ -324,6 +271,61 @@ export async function login(
     );
     throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
+
+  if (user.lockoutUntil && user.lockoutUntil > new Date()) {
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'login',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: 'Account locked' }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError(
+      'ACCOUNT_LOCKED',
+      'Account locked due to too many failed login attempts. Please try again later.',
+      401
+    );
+  }
+
+  if (user.provider !== 'local') {
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'login',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: `Account uses ${user.provider} login`, provider: user.provider }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError(
+      'INVALID_LOGIN_METHOD',
+      `This account uses social login method. Please sign in with respective social login method.`,
+      400
+    );
+  }
+
+  if (!user.isVerified) {
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'login',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: 'Email not verified' }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError('EMAIL_NOT_VERIFIED', 'Please verify your email first.', 401);
+  }
+
+
   try {
     await deps.userDatabase.update(user.id, {
       lockoutUntil: null,
@@ -553,7 +555,7 @@ export async function refresh(
   // window where a replay removed the family before the successor was written.
   const predecessor = await deps.refreshTokenDatabase.findOne({ lookupId });
   if (!predecessor) {
-    await deps.refreshTokenDatabase.delete(rtData.hashedToken).catch(() => {});
+    await deps.refreshTokenDatabase.delete(rtData.hashedToken).catch(() => { });
     throw new AuthError(
       'REFRESH_TOKEN_REUSE_DETECTED',
       'Refresh token reuse detected. All sessions revoked.',
