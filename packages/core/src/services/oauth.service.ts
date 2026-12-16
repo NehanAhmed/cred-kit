@@ -95,7 +95,7 @@ export async function findOrCreateOAuthUser(
       provider,
       [providerField]: profileId,
       avatar: avatar || null,
-      isVerified: true
+      isVerified: input.isEmailVerified,
     });
     return user;
   } catch (error: unknown) {

@@ -414,7 +414,7 @@ describe('findOrCreateOAuthUser', () => {
     expect(result.email).toBe('github-9@github.oauth');
     expect(result.provider).toBe('github');
     expect(result.githubId).toBe('github-9');
-    expect(result.isVerified).toBe(true);
+    expect(result.isVerified).toBe(false);
     expect(result.avatar).toBe('https://avatar');
     // The placeholder credential must be a bcrypt hash, never plaintext.
     expect(result.password).toMatch(/^\$2[aby]\$\d{2}\$/);
