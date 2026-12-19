@@ -56,7 +56,7 @@ export async function findOrCreateOAuthUser(
   let existing = await deps.userDatabase.findOne({ [providerField]: profileId });
   if (existing) return existing;
 
-  if (isEmailVerified && normalizedEmail) {
+  if (isEmailVerified && normalizedEmail !== undefined && normalizedEmail !== '') {
     existing = await deps.userDatabase.findOne({ email: normalizedEmail });
     if (existing) {
       const wasLocal = existing.provider === 'local';
@@ -85,19 +85,35 @@ export async function findOrCreateOAuthUser(
     deps
   );
   try {
-    const user = await deps.userDatabase.create({
-      username,
-      email: normalizedEmail || `${profileId}@${provider}.oauth`,
-      // The account never authenticates with a password, but the column
-      // must still hold a bcrypt hash like every other user so nothing
-      // can ever compare against (or mistake) a plaintext value.
-      password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), cfg.passwordHashRounds),
-      provider,
-      [providerField]: profileId,
-      avatar: avatar || null,
-      isVerified: input.isEmailVerified,
-    });
-    return user;
+    if (isEmailVerified && normalizedEmail !== '' && normalizedEmail !== undefined) {
+      const user = await deps.userDatabase.create({
+        username,
+        email: normalizedEmail,
+        // The account never authenticates with a password, but the column
+        // must still hold a bcrypt hash like every other user so nothing
+        // can ever compare against (or mistake) a plaintext value.
+        password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), cfg.passwordHashRounds),
+        provider,
+        [providerField]: profileId,
+        avatar: avatar || null,
+        isVerified: input.isEmailVerified,
+      });
+      return user;
+    } else {
+      await logAuditEvent(
+        {
+          action: 'oauth_login',
+          status: 'failure',
+          metadata: { reason: 'OAuth provider did not return a verified email' }
+        },
+        { auditDatabase: deps.auditDatabase }
+      );
+      throw new AuthError(
+        'EMAIL_NOT_VERIFIED',
+        'OAuth provider did not return a verified email address',
+        400
+      );
+    }
   } catch (error: unknown) {
     if (error instanceof DuplicateKeyError) {
       const field = error.field || 'field';
