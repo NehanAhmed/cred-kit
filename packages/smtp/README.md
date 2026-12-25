@@ -35,17 +35,17 @@ ESM only · Node.js 22+ · MIT
 
 ## Why this package
 
-cred-kit needs to send two transactional emails: address verification and password reset. The
-messages themselves — subjects, HTML, link shape, expiry copy — belong to `@cred-kit/core`. The
-transport that actually delivers them is an operational decision: a self-hosted SMTP relay in one
-deployment, a hosted API in another.
+cred-kit needs to send three transactional emails: address verification, password reset, and an
+OAuth account-linked security notice. The messages themselves — subjects, HTML, expiry copy and the
+two link builders — belong to `@cred-kit/core`. The transport that actually delivers them is an
+operational decision: a self-hosted SMTP relay in one deployment, a hosted API in another.
 
 `@cred-kit/smtp` keeps that decision at the edge:
 
 - **One contract in.** It returns core's `EmailAdapter`, so application code only ever calls
-  `sendEmailVerification` and `sendPasswordReset`.
+  `sendEmailVerification`, `sendPasswordReset`, and optionally `sendOAuthAccountLinked`.
 - **Two transports out.** SMTP via Nodemailer, or Resend over HTTPS.
-- **No drift.** Both transports share the same adapter, so link building, subjects and expiry
+- **No drift.** Both transports share the same adapter, so link handling, subjects and expiry
   formatting are identical regardless of provider.
 - **Fail loudly at construction, not at 3 a.m.** Invalid configuration throws while the service is
   being built, with messages that name the exact option.
@@ -55,6 +55,7 @@ deployment, a hosted API in another.
 | Area | Behavior |
 | --- | --- |
 | Transports | SMTP (pooled Nodemailer) and Resend (`POST /emails`) |
+| Message intents | Verification links, client password-reset links, OAuth account-linked notices |
 | Provider selection | Explicit `provider`, otherwise automatic detection from `RESEND_API_KEY` |
 | Validation | Every option is validated at construction; malformed values throw instead of degrading silently |
 | SMTP hardening | TLS 1.2 floor, `requireTLS` by default, pooled connections, finite connect/greeting/socket timeouts |
@@ -65,21 +66,17 @@ deployment, a hosted API in another.
 
 ## Installation
 
-`@cred-kit/smtp` is consumed from the cred-kit monorepo as a workspace package. `@cred-kit/core`
-is a regular dependency and is installed with the adapter; `nodemailer` is declared as a **peer
-dependency**, so the host application owns that copy:
+`@cred-kit/smtp` is a public package. `@cred-kit/core` is a regular dependency and is installed with
+the adapter; `nodemailer` is declared as a **peer dependency**, so the host application owns that
+copy:
 
-```jsonc
-{
-  "dependencies": {
-    "@cred-kit/smtp": "workspace:*",
-    "nodemailer": "^10.5.0"
-  }
-}
+```bash
+pnpm add @cred-kit/smtp nodemailer
 ```
 
-The package is configured for public publishing (`publishConfig.access: "public"`), but it is not
-published to the npm registry at this time. Install it from the workspace rather than from npm.
+```bash
+npm install @cred-kit/smtp nodemailer
+```
 
 > **Note**
 > `nodemailer` is a required peer dependency even when you use the Resend provider. The package
@@ -122,13 +119,25 @@ const { EMAIL, close } = await emailService({
 ### Sending
 
 ```ts
-// Both methods come from core's EmailAdapter contract.
+// All three methods come from core's EmailAdapter contract.
 await EMAIL.sendEmailVerification('user@example.com', rawVerificationToken);
-await EMAIL.sendPasswordReset('user@example.com', rawResetToken);
+await EMAIL.sendPasswordReset(
+  'user@example.com',
+  'https://app.example.com/reset-password#token=rawResetToken'
+);
+await EMAIL.sendOAuthAccountLinked?.('user@example.com', 'google');
 ```
 
-Both calls resolve only after the transport has accepted the message. Rejections propagate, which
-is what allows core to roll back a registration whose verification email could not be sent.
+`sendPasswordReset` receives the **complete client reset URL** built by core from the configured
+`clientUrl` and `passwordResetPageUrl`. The adapter validates that it is an absolute `http(s)` URL
+whose fragment carries `token=`, embeds it unchanged in the HTML, and never builds a reset link from
+`BACKEND_URL`. Verification links are still built by this package from `BACKEND_URL` and
+`authPathPrefix`.
+
+Each call resolves only after the transport has accepted the message. Rejections propagate, which
+lets core clear a pending password-reset token or keep a pending registration with an immediately
+resendable verification email when delivery fails. The OAuth-linked notice is best-effort: core
+swallows its rejection so a delivery failure never undoes a completed link.
 
 ### Shutdown
 
@@ -167,25 +176,31 @@ decision logic elsewhere.
 ## What gets sent
 
 Both transports send exactly one HTML part. The copy itself comes from `@cred-kit/core`
-(`emailVerification` and `passwordReset`); this package supplies the link and the expiry line.
+(`emailVerification`, `passwordReset`, and `oauthAccountLinked`); this package supplies the
+verification link, the reset expiry line, and validates the caller's reset URL.
 
-| Adapter method | Subject | Link |
+| Adapter method | Subject | Content |
 | --- | --- | --- |
-| `sendEmailVerification(email, rawToken)` | `Email Verification` | `${BACKEND_URL}${authPathPrefix}/verify-email/${encodeURIComponent(rawToken)}` |
-| `sendPasswordReset(email, rawToken)` | `Password Reset Link` | `${BACKEND_URL}${authPathPrefix}/reset-password/${encodeURIComponent(rawToken)}` |
+| `sendEmailVerification(email, rawToken)` | `Email Verification` | Link `${BACKEND_URL}${authPathPrefix}/verify-email/${encodeURIComponent(rawToken)}` |
+| `sendPasswordReset(email, resetUrl)` | `Password Reset Link` | The supplied absolute `http(s)` URL, unchanged, with its `#token=...` fragment |
+| `sendOAuthAccountLinked(email, provider)` | `OAuth Account Linked` | Security notice naming `google` or `github`; no link |
 
 Details:
 
 - `BACKEND_URL` is normalized once: trailing slashes are stripped, so both
   `https://api.example.com` and `https://api.example.com/` produce a single-slash URL.
-- `authPathPrefix` defaults to `/api/auth`. Set it when your host mounts the auth router somewhere else.
-  It must start with `/`, must not end with `/`, and must not contain a query string, fragment, or
-  whitespace.
-- Tokens are URL-encoded before they are embedded.
+- `authPathPrefix` defaults to `/api/auth` and applies **only to verification links**. Set it when
+  your host mounts the auth router somewhere else. It must start with `/`, must not end with `/`,
+  and must not contain a query string, fragment, or whitespace.
+- Verification tokens are URL-encoded before they are embedded.
+- `sendPasswordReset` rejects a reset URL that is relative, uses a scheme other than `http`/`https`,
+  or does not carry a non-empty `token` parameter in its fragment. The URL is otherwise passed
+  through verbatim — the token stays in the fragment and is never placed in a path or query string.
 - The reset email states when the link expires, formatted in `timeZone` (default `UTC`) with an
   explicit zone suffix, for example `Nov 19, 2026, 9:15 AM UTC`.
-- The package never places the raw token in an error message; the wrapper names only the recipient
-  address and subject.
+- The package never places a raw verification token or reset token in an error message; the wrapper
+  names only the recipient address and subject. Invalid reset URLs are rejected before any transport
+  call.
 
 ## Configuration reference
 
@@ -196,11 +211,11 @@ Passed to `emailService(options)`.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `EMAIL_FROM` | `string` | **required** | Envelope sender for every message. Used verbatim. |
-| `BACKEND_URL` | `string` | **required** | Absolute `http(s)` URL used to build verification and reset links. Must not contain a query string or fragment. |
-| `authPathPrefix` | `string` | `'/api/auth'` | Public path prefix for the auth routes, used in verification and reset links. Must start with `/`, must not end with `/`, and must not contain a query string, fragment, whitespace, or quote characters. |
+| `BACKEND_URL` | `string` | **required** | Absolute `http(s)` base URL used to build verification links. Must not contain a query string or fragment. |
+| `authPathPrefix` | `string` | `'/api/auth'` | Public path prefix for the auth routes, used in verification links only. Must start with `/`, must not end with `/`, and must not contain a query string, fragment, whitespace, or quote characters. |
 | `provider` | `'smtp' \| 'resend'` | auto-detected | Forces a transport. |
 | `timeZone` | `string` | `'UTC'` | IANA time zone used for the reset-link expiry. Invalid zones throw. |
-| `resetTokenTtlMs` | `number` | `3_600_000` (1 hour) | Lifetime displayed in the reset email. Must be a positive integer. |
+| `resetTokenTtlMs` | `number` | `3_600_000` (1 hour) | Lifetime shown in the reset email's expiry line. Must be a positive integer. |
 | `verifyOnStart` | `boolean` | `false` | Runs `verify()` during construction and throws if it fails. |
 
 `emailService` is `async`, but it performs no network I/O unless `verifyOnStart` is `true`.
@@ -286,7 +301,7 @@ const { EMAIL, verify, close } = await emailService(options);
 
 | Member | Type | Behavior |
 | --- | --- | --- |
-| `EMAIL` | `EmailAdapter` | Core's contract: `sendEmailVerification` and `sendPasswordReset`. |
+| `EMAIL` | `EmailAdapter` | Core's contract: `sendEmailVerification`, `sendPasswordReset`, and `sendOAuthAccountLinked`. |
 | `verify()` | `() => Promise<void>` | SMTP: opens a connection and authenticates. Resend: `GET /domains`. Rejects on failure. |
 | `close()` | `() => void` | SMTP: closes the pool. Resend: no-op (stateless HTTP). |
 
@@ -308,13 +323,19 @@ name the offending option, for example:
 @cred-kit/smtp: "BACKEND_URL" must not contain a query string or fragment
 @cred-kit/smtp: "authPathPrefix" must start with "/", received "api/auth"
 @cred-kit/smtp: invalid "timeZone" "Mars/Olympus"
+@cred-kit/smtp: reset URL must be an absolute URL
+@cred-kit/smtp: reset URL must use http or https
+@cred-kit/smtp: reset URL must carry the token in a #token= fragment
 ```
+
+Reset URL validation happens per `sendPasswordReset` call, so an invalid caller-built URL rejects
+that promise without invoking the transport.
 
 Delivery failures are wrapped once, so the original transport error stays inspectable:
 
 ```ts
 try {
-  await EMAIL.sendPasswordReset(email, token);
+  await EMAIL.sendPasswordReset(email, resetUrl);
 } catch (error) {
   // error.message: @cred-kit/smtp: failed to send "Password Reset Link" to user@example.com
   // error.cause:   transport error (Nodemailer error or EmailApiError)
@@ -339,12 +360,12 @@ replaced with `[redacted]`.
 - **No secret leakage.** API keys never appear in error messages. The package itself performs no
   logging.
 - **No body-driven I/O.** SMTP sends use `disableFileAccess` and `disableUrlAccess`.
-- **No token leakage.** Raw tokens are embedded only in the email HTML, never in the package's own
-  error text.
+- **No token leakage.** Raw verification and reset tokens appear only in the email HTML, never in
+  the package's own error text. Reset links are validated to keep the token in the fragment.
 - **TLS by default.** SMTP requires TLS unless implicit TLS is enabled and pins TLS 1.2 as the
   minimum version.
-- **Input validation at the boundary.** `BACKEND_URL`, `RESEND_BASE_URL`, time zones, ports,
-  integer bounds and booleans are all validated before any I/O happens.
+- **Input validation at the boundary.** `BACKEND_URL`, `RESEND_BASE_URL`, reset URLs, time zones,
+  ports, integer bounds and booleans are all validated before any I/O happens.
 - **Bounded egress.** HTTP attempts are timeout-bounded and retries are capped in count and delay.
 
 ## Using it with `@cred-kit/core`
@@ -365,20 +386,28 @@ const { EMAIL, close } = await emailService({
 
 Notes:
 
-- `BACKEND_URL` must be the **public base URL of your API**, because the links point at
-  `authPathPrefix` (default `/api/auth`) on that origin.
+- `BACKEND_URL` must be the **public base URL of your API**, because verification links point at
+  `authPathPrefix` (default `/api/auth`) on that origin. Password-reset links are built by core
+  from `clientUrl` and `passwordResetPageUrl`; this adapter receives the finished URL and does not
+  use `BACKEND_URL` for them.
 - `authPathPrefix` is configured on the email adapter, not derived from `@cred-kit/express`'s
-  `basePath`. If you mount the router at a different path, set both values so the emailed links
-  resolve:
+  `basePath`. If you mount the router at a different path, set both values so emailed verification
+  links resolve:
 
   ```ts
-  // Router mounted at /v1, so the email links must use /v1/auth.
+  // Router mounted at /v1, so verification links must use /v1/auth.
   email: { EMAIL_FROM: '...', BACKEND_URL: 'https://api.example.com', authPathPrefix: '/v1/auth' }
   ```
 
-  Leaving `authPathPrefix` at its default while mounting at `/v1` produces links that return 404.
-- Because `sendEmailVerification` rejects on transport failure, core can delete a user whose
-  verification email could not be delivered. Do not swallow those rejections.
+  Leaving `authPathPrefix` at its default while mounting at `/v1` produces verification links that
+  return 404. Password-reset links are unaffected because they use the client reset page URL.
+- Because `sendEmailVerification` and `sendPasswordReset` reject on transport failure, core can
+  handle the failure deliberately: registration keeps the pending account and clears
+  `verificationSentAt` so the user can request an immediate resend, password reset clears the
+  pending token, and both return an error instead of claiming delivery succeeded. Do not swallow
+  those rejections.
+- `sendOAuthAccountLinked` is optional on `EmailAdapter`; core calls it when present and treats it
+  as best-effort, so a failure there is ignored after the link is committed.
 - The package does not read `process.env` or load dotenv. Read environment variables in your
   application and pass them in explicitly.
 
@@ -432,7 +461,7 @@ This package is deliberately narrow. It does **not**:
 - manage Resend domains or sender verification;
 - read environment variables or configuration files.
 
-It only turns the two core email intents into messages and hands them to a transport.
+It only turns the three core email intents into messages and hands them to a transport.
 
 ## Project layout
 
@@ -472,7 +501,7 @@ pnpm --filter @cred-kit/smtp build
 | `test` | `vitest run` | Runs the suite once. |
 | `test:watch` | `vitest` | Runs in watch mode. |
 
-The suite currently contains **77 tests across 5 files** (`index`, `email.helper`, `transporter`,
+The suite currently contains **84 tests across 5 files** (`index`, `email.helper`, `transporter`,
 `resend`, `http`). None of them require network access or a real provider: SMTP is exercised
 through transport construction and a mocked `sendMail`, and Resend through an injected `fetch`.
 
@@ -487,6 +516,7 @@ tree-shake it. It targets Node.js 22 and newer (`engines.node: ">=22"`).
 | `"SMTP_USER" and "SMTP_PASS" must be configured together` | Only one half of the credential pair was set. |
 | `"SMTP_PORT" must be an integer between 1 and 65535` | A non-numeric or out-of-range port string was passed through from the environment. |
 | `"BACKEND_URL" must be an absolute URL` | A bare host such as `api.example.com` was supplied; include the scheme. |
+| `reset URL must carry the token in a #token= fragment` | A reset URL was built without a `#token=...` fragment, or put the token in the path/query instead. |
 | `"RESEND_API_KEY" is required for the Resend provider` | Resend was pinned or auto-selected, but the key is blank. |
 | `GET /domains failed with 401` | The Resend key is invalid or revoked. |
 | `POST /emails failed with 422` | Resend rejected the payload, commonly an unverified `from` domain. Not retried. |

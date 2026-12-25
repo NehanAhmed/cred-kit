@@ -5,6 +5,7 @@ import {
   logout as logoutUser,
   refresh as refreshUser,
   register as registerUser,
+  resendVerification as resendVerificationUser,
   resetPassword as resetPasswordUser,
   verifyEmail as verifyEmailUser,
   type LoginRequest,
@@ -18,11 +19,7 @@ import {
   readRefreshTokenCookie,
   setAuthCookies
 } from '../helpers/cookie.helper.js';
-import {
-  getAuthenticatedUser,
-  getRequestContext,
-  readRouteParam
-} from '../helpers/request.helper.js';
+import { getRequestContext, readRouteParam } from '../helpers/request.helper.js';
 import type { CredCoreDeps } from '../types.js';
 
 /**
@@ -31,6 +28,8 @@ import type { CredCoreDeps } from '../types.js';
  * the endpoint cannot be used to enumerate accounts.
  */
 const FORGOT_PASSWORD_MESSAGE = 'If an account exists, a password reset link has been sent';
+const RESEND_VERIFICATION_MESSAGE =
+  'If an account exists and is unverified, a verification email has been sent';
 
 /**
  * Refresh failures that invalidate the current session. Other `AuthError`s
@@ -50,9 +49,9 @@ export interface CredAuthController {
   logout: RequestHandler;
   refresh: RequestHandler;
   verifyEmail: RequestHandler;
+  resendVerification: RequestHandler;
   forgotPassword: RequestHandler;
   resetPassword: RequestHandler;
-  resetPasswordRedirect: RequestHandler;
 }
 
 export const createAuthController = (
@@ -81,13 +80,13 @@ export const createAuthController = (
     },
 
     logout: async (req, res) => {
-      const user = getAuthenticatedUser(res);
       const rawToken = readRefreshTokenCookie(req, config);
 
+      // Logout needs only the refresh token; an expired or missing access
+      // token must not prevent server-side revocation.
       await logoutUser(
         {
           rawToken: rawToken ?? '',
-          userId: user.id,
           ...getRequestContext(req)
         },
         deps
@@ -130,6 +129,16 @@ export const createAuthController = (
       }
     },
 
+    resendVerification: async (req, res) => {
+      const input = req.body as { email: string };
+
+      await resendVerificationUser(input, deps, getRequestContext(req), config.core);
+
+      // Always return the same response so the route cannot be used to
+      // enumerate registered or verified accounts.
+      sendSuccess(res, null, RESEND_VERIFICATION_MESSAGE);
+    },
+
     forgotPassword: async (req, res) => {
       const input = req.body as { email: string };
 
@@ -147,11 +156,13 @@ export const createAuthController = (
     },
 
     resetPassword: async (req, res) => {
-      const body = req.body as { password: string };
+      const body = req.body as { token: string; password: string };
+
+      res.set('Cache-Control', 'no-store');
 
       await resetPasswordUser(
         {
-          token: readRouteParam(req.params.token),
+          token: body.token,
           newPassword: body.password
         },
         deps,
@@ -160,14 +171,6 @@ export const createAuthController = (
       );
 
       sendSuccess(res, null, 'Password reset successfully');
-    },
-
-    resetPasswordRedirect: (req, res) => {
-      // Password-reset emails link to the API route with GET. The reset itself
-      // is a POST that needs the new password, so redirect the browser to the
-      // client page that collects it and posts back to resetPassword.
-      const token = readRouteParam(req.params.token);
-      res.redirect(`${config.clientUrl}/reset-password?token=${encodeURIComponent(token)}`);
     }
   };
 };

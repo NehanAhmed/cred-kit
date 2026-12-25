@@ -1,4 +1,10 @@
-import { DuplicateKeyError, type CreateUserInput, type User, type UserQuery } from '@cred-kit/core';
+import {
+  DuplicateKeyError,
+  REQUIRED_ADAPTER_CAPABILITIES,
+  type CreateUserInput,
+  type User,
+  type UserQuery
+} from '@cred-kit/core';
 import mongoose, { type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startTestDatabase, type TestDatabase } from '../__tests__/helpers/mongo.js';
@@ -33,6 +39,10 @@ describe('createUserAdapter', () => {
 
   afterAll(async () => {
     await database.close();
+  });
+
+  it('declares the required storage capabilities', () => {
+    expect(adapter.capabilities).toEqual(REQUIRED_ADAPTER_CAPABILITIES);
   });
 
   describe('findOne', () => {
@@ -117,6 +127,23 @@ describe('createUserAdapter', () => {
 
       await expect(adapter.findOne(filter)).resolves.toMatchObject({ id: created.id });
     });
+
+    it('maps a legacy document without tokenVersion to version 0', async () => {
+      const inserted = await database.connection.collection('User').insertOne({
+        username: 'legacy',
+        email: 'legacy@example.com',
+        password: 'hashed-password',
+        provider: 'local',
+        isVerified: true,
+        loginAttempts: 0,
+        createdAt: new Date(),
+        updatedAt: new Date()
+      });
+
+      const found = await adapter.findOne({ id: String(inserted.insertedId) });
+
+      expect(found?.tokenVersion).toBe(0);
+    });
   });
 
   describe('create', () => {
@@ -151,6 +178,15 @@ describe('createUserAdapter', () => {
         phoneNumber: '+1-555-0101',
         gender: 'other'
       });
+    });
+
+    it('persists the session token version', async () => {
+      const created = await adapter.create(createInput({ tokenVersion: 3 }));
+
+      expect(created.tokenVersion).toBe(3);
+
+      const stored = await UserModel.findById(created.id).lean();
+      expect(stored?.tokenVersion).toBe(3);
     });
 
     it('persists contract fields that are absent from the schema', async () => {

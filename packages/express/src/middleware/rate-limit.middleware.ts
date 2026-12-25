@@ -41,6 +41,7 @@ export const createRateLimiters = (
   forgotPassword: createLimiter(rules.forgotPassword, storeFactory, 'forgot-password'),
   refresh: createLimiter(rules.refresh, storeFactory, 'refresh'),
   verifyEmail: createLimiter(rules.verifyEmail, storeFactory, 'verify-email'),
+  resendVerification: createLimiter(rules.resendVerification, storeFactory, 'resend-verification'),
   resetPassword: createLimiter(rules.resetPassword, storeFactory, 'reset-password'),
   logout: createLimiter(rules.logout, storeFactory, 'logout'),
   oauth: createLimiter(rules.oauth, storeFactory, 'oauth'),

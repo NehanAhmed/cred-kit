@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import type { CredOAuthProviderConfig } from '../config.js';
 import type { CredOAuthProvider } from '../types.js';
+import { OAUTH_STATE_TTL_MS } from './cookie.helper.js';
 import { oauthCallbackUrl } from './path.helper.js';
 
 const OAUTH_REQUEST_TIMEOUT_MS = 10_000;
+const OAUTH_LINK_STATE_PREFIX = 'link';
 
 const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -261,8 +264,8 @@ const fetchGitHubVerifiedEmail = async (accessToken: string): Promise<string | u
       ? selected.email.trim()
       : undefined;
   } catch {
-    // A failed email lookup must never grant an unverified email; the login can
-    // still proceed by provider id (or create a placeholder-email account).
+    // A failed email lookup must never grant an unverified email. The login
+    // flow rejects profiles without a provider-verified address.
     return undefined;
   }
 };
@@ -305,4 +308,89 @@ export const fetchGitHubProfile = async (
     avatar,
     isEmailVerified: email !== undefined
   };
+};
+
+const signLinkStatePayload = (payload: string, secret: string): string =>
+  crypto
+    .createHmac('sha256', secret)
+    .update(`cred-kit:oauth-link-state:${payload}`)
+    .digest('base64url');
+
+/**
+ * Builds a signed state value for an explicit provider-link flow. The state is
+ * bound to the authenticated user, the provider, and a short expiry, so the
+ * callback can only link the provider identity to the user who started the
+ * flow.
+ */
+export const createOAuthLinkState = (
+  userId: string,
+  provider: CredOAuthProvider,
+  jwtSecret: string
+): string => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId,
+      provider,
+      exp: Date.now() + OAUTH_STATE_TTL_MS,
+      nonce: crypto.randomBytes(16).toString('hex')
+    })
+  ).toString('base64url');
+  const signature = signLinkStatePayload(payload, jwtSecret);
+
+  return `${OAUTH_LINK_STATE_PREFIX}.${payload}.${signature}`;
+};
+
+export const isOAuthLinkState = (state: string): boolean =>
+  state.startsWith(`${OAUTH_LINK_STATE_PREFIX}.`);
+
+export interface OAuthLinkState {
+  userId: string;
+  provider: CredOAuthProvider;
+}
+
+/**
+ * Verifies a signed link state and checks that it has not expired and matches
+ * the provider handling the callback.
+ */
+export const verifyOAuthLinkState = (
+  state: string,
+  provider: CredOAuthProvider,
+  jwtSecret: string
+): OAuthLinkState | null => {
+  const parts = state.split('.');
+  if (parts.length !== 3 || parts[0] !== OAUTH_LINK_STATE_PREFIX) return null;
+
+  const [, payload, signature] = parts;
+  const expected = signLinkStatePayload(payload, jwtSecret);
+  const signatureBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+
+  if (
+    signatureBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
+  ) {
+    return null;
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      userId?: unknown;
+      provider?: unknown;
+      exp?: unknown;
+    };
+
+    if (
+      typeof decoded.userId !== 'string' ||
+      decoded.userId === '' ||
+      decoded.provider !== provider ||
+      typeof decoded.exp !== 'number' ||
+      decoded.exp <= Date.now()
+    ) {
+      return null;
+    }
+
+    return { userId: decoded.userId, provider };
+  } catch {
+    return null;
+  }
 };

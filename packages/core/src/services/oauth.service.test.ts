@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
-import { oauthCallback, findOrCreateOAuthUser } from './oauth.service.js';
+import { oauthCallback, findOrCreateOAuthUser, linkOAuthAccount } from './oauth.service.js';
 import { makeDeps, TEST_JWT_SECRET, buildUser } from '../__tests__/fakes.js';
+import { DuplicateKeyError } from '../errors/duplicate-key-error.js';
 
 // ---------------------------------------------------------------------------
 // oauthCallback
 // ---------------------------------------------------------------------------
 describe('oauthCallback', () => {
+  const profileId = 'google-123';
   const oauthUser = {
     id: 'user-1',
     email: 'oauthuser@example.com',
@@ -25,21 +27,27 @@ describe('oauthCallback', () => {
     auditDatabase: deps.audit
   });
 
-  it('returns tokens, creates a refresh token, and updates login metadata on success', async () => {
+  const seedGoogleUser = (overrides: Record<string, unknown> = {}) =>
     deps.users.users.push(
       buildUser(
         {
           username: 'oauthuser',
           email: 'oauthuser@example.com',
           password: 'hashed-password',
-          isVerified: true
+          isVerified: true,
+          provider: 'google',
+          googleId: profileId,
+          ...overrides
         },
         'user-1'
       )
     );
 
+  it('returns tokens with tokenVersion, creates a refresh token, and updates login metadata', async () => {
+    seedGoogleUser();
+
     const result = await oauthCallback(
-      { user: oauthUser, provider: 'google' },
+      { user: oauthUser, provider: 'google', profileId },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
       { ip: '127.0.0.1', userAgent: 'test-agent' }
@@ -53,17 +61,20 @@ describe('oauthCallback', () => {
       email: string;
       username: string;
       tokenType: string;
+      tokenVersion: number;
     };
     expect(decoded).toMatchObject({
       id: 'user-1',
       email: 'oauthuser@example.com',
       username: 'oauthuser',
-      tokenType: 'access'
+      tokenType: 'access',
+      tokenVersion: 0
     });
 
     expect(deps.tokens.tokens).toHaveLength(1);
     expect(deps.tokens.tokens[0].user).toBe('user-1');
     expect(deps.tokens.tokens[0].consumed).toBe(false);
+    expect(deps.tokens.tokens[0].tokenVersion).toBe(0);
     expect(deps.tokens.tokens[0].expiresAt.getTime()).toBeGreaterThan(Date.now());
 
     const user = deps.users.users[0];
@@ -72,20 +83,10 @@ describe('oauthCallback', () => {
   });
 
   it('audits a successful oauth login with the provider', async () => {
-    await deps.users.users.push(
-      buildUser(
-        {
-          username: 'oauthuser',
-          email: 'oauthuser@example.com',
-          password: 'hashed-password',
-          isVerified: true
-        },
-        'user-1'
-      )
-    );
+    seedGoogleUser();
 
     await oauthCallback(
-      { user: oauthUser, provider: 'google' },
+      { user: oauthUser, provider: 'google', profileId },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
       { ip: '127.0.0.1' }
@@ -102,19 +103,13 @@ describe('oauthCallback', () => {
   });
 
   it('audits the current provider while preserving the stored account provider', async () => {
-    deps.users.users.push(
-      buildUser(
-        {
-          username: 'githubuser',
-          email: 'github@example.com',
-          password: 'hashed-password',
-          isVerified: true,
-          provider: 'github',
-          githubId: 'github-1'
-        },
-        'user-1'
-      )
-    );
+    seedGoogleUser({
+      username: 'githubuser',
+      email: 'github@example.com',
+      provider: 'github',
+      githubId: 'github-1',
+      googleId: 'google-9'
+    });
 
     const result = await oauthCallback(
       {
@@ -124,7 +119,8 @@ describe('oauthCallback', () => {
           username: 'githubuser',
           provider: 'github'
         },
-        provider: 'google'
+        provider: 'google',
+        profileId: 'google-9'
       },
       callbackDeps(),
       { jwtSecret: TEST_JWT_SECRET },
@@ -145,7 +141,7 @@ describe('oauthCallback', () => {
   it('throws OAUTH_FAILED and audits the failure when no user is returned', async () => {
     await expect(
       oauthCallback(
-        { user: null, provider: 'google' },
+        { user: null, provider: 'google', profileId },
         callbackDeps(),
         { jwtSecret: TEST_JWT_SECRET },
         { ip: '127.0.0.1' }
@@ -162,45 +158,67 @@ describe('oauthCallback', () => {
     ]);
   });
 
-  it('throws OAUTH_INVALID_USER and audits the failure when fields are missing', async () => {
+  it('rejects a provider identity that is not linked to the stored account', async () => {
+    seedGoogleUser({ googleId: 'a-different-google-id' });
+
     await expect(
       oauthCallback(
-        { user: { id: 'user-1', email: undefined, username: 'oauthuser' }, provider: 'google' },
+        { user: oauthUser, provider: 'google', profileId },
         callbackDeps(),
         { jwtSecret: TEST_JWT_SECRET },
         {}
       )
     ).rejects.toMatchObject({ code: 'OAUTH_INVALID_USER', statusCode: 401 });
 
+    expect(deps.tokens.tokens).toHaveLength(0);
     expect(deps.audit.logs).toEqual([
       expect.objectContaining({
+        user: 'user-1',
         action: 'oauth_login',
         status: 'failure',
-        metadata: {
-          reason: 'Invalid user object from OAuth provider',
-          fields: { userId: true, email: false, username: true }
-        }
+        provider: 'google',
+        metadata: { reason: 'Provider identity is not linked to a verified account' }
       })
     ]);
   });
 
-  it('throws REFRESH_TOKEN_CREATION_FAILED when the token cannot be created', async () => {
-    deps.users.users.push(
-      buildUser(
-        {
-          username: 'oauthuser',
-          email: 'oauthuser@example.com',
-          password: 'hashed-password',
-          isVerified: true
-        },
-        'user-1'
+  it('rejects an unverified stored account', async () => {
+    seedGoogleUser({ isVerified: false });
+
+    await expect(
+      oauthCallback(
+        { user: oauthUser, provider: 'google', profileId },
+        callbackDeps(),
+        { jwtSecret: TEST_JWT_SECRET },
+        {}
       )
-    );
+    ).rejects.toMatchObject({ code: 'OAUTH_INVALID_USER', statusCode: 401 });
+
+    expect(deps.tokens.tokens).toHaveLength(0);
+  });
+
+  it('rejects a stored account that still uses a synthetic provider address', async () => {
+    seedGoogleUser({ email: `${profileId}@google.oauth` });
+
+    await expect(
+      oauthCallback(
+        { user: oauthUser, provider: 'google', profileId },
+        callbackDeps(),
+        { jwtSecret: TEST_JWT_SECRET },
+        {}
+      )
+    ).rejects.toMatchObject({ code: 'OAUTH_INVALID_USER', statusCode: 401 });
+
+    expect(deps.tokens.tokens).toHaveLength(0);
+  });
+
+  it('throws REFRESH_TOKEN_CREATION_FAILED when the token cannot be created', async () => {
+    seedGoogleUser();
     deps.tokens.createFails = true;
 
     await expect(
       oauthCallback(
-        { user: oauthUser, provider: 'google' },
+        { user: oauthUser, provider: 'google', profileId },
         callbackDeps(),
         { jwtSecret: TEST_JWT_SECRET },
         {}
@@ -211,7 +229,7 @@ describe('oauthCallback', () => {
   it('throws OAUTH_FAILED and audits the failure when the user no longer exists', async () => {
     await expect(
       oauthCallback(
-        { user: oauthUser, provider: 'google' },
+        { user: oauthUser, provider: 'google', profileId },
         callbackDeps(),
         { jwtSecret: TEST_JWT_SECRET },
         {}
@@ -229,23 +247,13 @@ describe('oauthCallback', () => {
   });
 
   it('maps a user-database failure to OAUTH_FAILED and audits it', async () => {
-    deps.users.users.push(
-      buildUser(
-        {
-          username: 'oauthuser',
-          email: 'oauthuser@example.com',
-          password: 'hashed-password',
-          isVerified: true
-        },
-        'user-1'
-      )
-    );
+    seedGoogleUser();
     const updateSpy = vi.spyOn(deps.users, 'update').mockRejectedValue(new Error('db down'));
 
     try {
       await expect(
         oauthCallback(
-          { user: oauthUser, provider: 'google' },
+          { user: oauthUser, provider: 'google', profileId },
           callbackDeps(),
           { jwtSecret: TEST_JWT_SECRET },
           {}
@@ -304,68 +312,40 @@ describe('findOrCreateOAuthUser', () => {
     expect(deps.email.verifications).toHaveLength(0);
   });
 
-  it('links an existing local account by email and audits the link', async () => {
+  it('rejects a legacy synthetic-address account instead of logging into it', async () => {
     await deps.users.create({
-      username: 'localuser',
-      email: 'local@example.com',
+      username: 'legacy',
+      email: 'google-123@google.oauth',
       password: 'hashed-password',
-      isVerified: true
+      isVerified: true,
+      provider: 'google',
+      googleId: 'google-123'
     });
 
-    const result = await findOrCreateOAuthUser(
-      {
-        provider: 'google',
-        profileId: 'google-123',
-        email: '  LOCAL@Example.COM ',
-        avatar: 'https://avatar',
-        isEmailVerified: true
-      },
-      depsWithAudit()
-    );
-
-    expect(result.provider).toBe('google');
-    expect(result.googleId).toBe('google-123');
-    expect(result.avatar).toBe('https://avatar');
-    expect(deps.users.users).toHaveLength(1);
+    await expect(
+      findOrCreateOAuthUser(
+        {
+          provider: 'google',
+          profileId: 'google-123',
+          email: 'real@example.com',
+          isEmailVerified: true
+        },
+        depsWithAudit()
+      )
+    ).rejects.toMatchObject({ code: 'OAUTH_FAILED', statusCode: 401 });
 
     expect(deps.audit.logs).toEqual([
       expect.objectContaining({
-        user: result.id,
+        user: '1',
         action: 'oauth_login',
-        status: 'success',
+        status: 'failure',
         provider: 'google',
-        metadata: { reason: 'Account linked to existing local user by email' }
+        metadata: { reason: 'Legacy placeholder OAuth account must be re-linked' }
       })
     ]);
   });
 
-  it('links an existing social account by email without flipping the provider and without an audit', async () => {
-    await deps.users.create({
-      username: 'githubuser',
-      email: 'github@example.com',
-      password: 'hashed-password',
-      isVerified: true,
-      provider: 'github',
-      githubId: 'github-1'
-    });
-
-    const result = await findOrCreateOAuthUser(
-      {
-        provider: 'google',
-        profileId: 'google-123',
-        email: 'github@example.com',
-        isEmailVerified: true
-      },
-      depsWithAudit()
-    );
-
-    expect(result.provider).toBe('github');
-    expect(result.googleId).toBe('google-123');
-    expect(deps.users.users).toHaveLength(1);
-    expect(deps.audit.logs).toHaveLength(0);
-  });
-
-  it('does not link an existing account when the provider has not verified the email', async () => {
+  it('refuses to auto-link an existing local account by email', async () => {
     await deps.users.create({
       username: 'localuser',
       email: 'local@example.com',
@@ -379,39 +359,128 @@ describe('findOrCreateOAuthUser', () => {
           provider: 'google',
           profileId: 'google-123',
           email: '  LOCAL@Example.COM ',
-          isEmailVerified: false
+          avatar: 'https://avatar',
+          isEmailVerified: true
         },
         depsWithAudit()
       )
-    ).rejects.toMatchObject({ code: 'DUPLICATE_KEY', statusCode: 400 });
+    ).rejects.toMatchObject({ code: 'OAUTH_ACCOUNT_EXISTS', statusCode: 409 });
 
     expect(deps.users.users).toHaveLength(1);
-    expect(deps.users.users[0].provider).toBe('local');
+    expect(deps.users.users[0]).toMatchObject({
+      provider: 'local',
+      email: 'local@example.com'
+    });
     expect(deps.users.users[0].googleId).toBeUndefined();
-    // The unmapped email collision surfaces as a duplicate-key failure audit.
     expect(deps.audit.logs).toEqual([
       expect.objectContaining({
-        action: 'profile_update',
+        user: '1',
+        action: 'oauth_login',
         status: 'failure',
-        metadata: { reason: 'email is already taken' }
+        provider: 'google',
+        metadata: { reason: 'OAuth email matches an existing account; explicit linking required' }
       })
     ]);
   });
 
-  it('creates a new user with a sanitized username and a fallback email', async () => {
+  it('refuses to auto-link an existing social account by email as well', async () => {
+    await deps.users.create({
+      username: 'githubuser',
+      email: 'github@example.com',
+      password: 'hashed-password',
+      isVerified: true,
+      provider: 'github',
+      githubId: 'github-1'
+    });
+
+    await expect(
+      findOrCreateOAuthUser(
+        {
+          provider: 'google',
+          profileId: 'google-123',
+          email: 'github@example.com',
+          isEmailVerified: true
+        },
+        depsWithAudit()
+      )
+    ).rejects.toMatchObject({ code: 'OAUTH_ACCOUNT_EXISTS', statusCode: 409 });
+
+    expect(deps.users.users).toHaveLength(1);
+    expect(deps.users.users[0].provider).toBe('github');
+    expect(deps.users.users[0].googleId).toBeUndefined();
+  });
+
+  it('rejects a provider email that the provider has not verified', async () => {
+    await deps.users.create({
+      username: 'localuser',
+      email: 'local@example.com',
+      password: 'hashed-password',
+      isVerified: true
+    });
+
+    await expect(
+      findOrCreateOAuthUser(
+        {
+          provider: 'google',
+          profileId: 'google-123',
+          email: 'local@example.com',
+          isEmailVerified: false
+        },
+        depsWithAudit()
+      )
+    ).rejects.toMatchObject({ code: 'EMAIL_NOT_VERIFIED', statusCode: 400 });
+
+    expect(deps.users.users).toHaveLength(1);
+    expect(deps.users.users[0]).toMatchObject({ provider: 'local' });
+    expect(deps.audit.logs).toEqual([
+      expect.objectContaining({
+        action: 'oauth_login',
+        status: 'failure',
+        provider: 'google',
+        metadata: { reason: 'OAuth provider did not return a verified email' }
+      })
+    ]);
+  });
+
+  it('rejects a new account with a missing or synthetic provider address', async () => {
+    for (const [email, isEmailVerified] of [
+      [undefined, true],
+      ['github-9@github.oauth', true],
+      ['github-9@google.oauth', true],
+      ['real@example.com', false]
+    ] as const) {
+      await expect(
+        findOrCreateOAuthUser(
+          {
+            provider: 'github',
+            profileId: 'github-9',
+            email,
+            displayName: 'Display Name!',
+            isEmailVerified
+          },
+          depsWithAudit()
+        )
+      ).rejects.toMatchObject({ code: 'EMAIL_NOT_VERIFIED', statusCode: 400 });
+    }
+
+    expect(deps.users.users).toHaveLength(0);
+  });
+
+  it('creates a verified user when the provider has verified a real address', async () => {
     const result = await findOrCreateOAuthUser(
       {
         provider: 'github',
         profileId: 'github-9',
+        email: '  Real@Example.COM ',
         displayName: 'Display Name!',
         avatar: 'https://avatar',
-        isEmailVerified: false
+        isEmailVerified: true
       },
       depsWithAudit()
     );
 
     expect(result.username).toBe('displayname');
-    expect(result.email).toBe('github-9@github.oauth');
+    expect(result.email).toBe('real@example.com');
     expect(result.provider).toBe('github');
     expect(result.githubId).toBe('github-9');
     expect(result.isVerified).toBe(true);
@@ -434,8 +503,9 @@ describe('findOrCreateOAuthUser', () => {
       {
         provider: 'github',
         profileId: 'github-9',
+        email: 'new@example.com',
         displayName: 'Display Name!',
-        isEmailVerified: false
+        isEmailVerified: true
       },
       depsWithAudit()
     );
@@ -446,10 +516,229 @@ describe('findOrCreateOAuthUser', () => {
 
   it('falls back to a random username when nothing sanitizable remains', async () => {
     const result = await findOrCreateOAuthUser(
-      { provider: 'github', profileId: 'github-9', displayName: '@@@###', isEmailVerified: false },
+      {
+        provider: 'github',
+        profileId: 'github-9',
+        email: '###@example.com',
+        displayName: '@@@###',
+        isEmailVerified: true
+      },
       depsWithAudit()
     );
 
     expect(result.username).toMatch(/^user_[a-f0-9]{8}$/);
+  });
+
+  it('maps a uniqueness race to OAUTH_ACCOUNT_EXISTS and audits it', async () => {
+    const createSpy = vi
+      .spyOn(deps.users, 'create')
+      .mockRejectedValue(new DuplicateKeyError('email'));
+
+    try {
+      await expect(
+        findOrCreateOAuthUser(
+          {
+            provider: 'google',
+            profileId: 'google-123',
+            email: 'race@example.com',
+            displayName: 'Race',
+            isEmailVerified: true
+          },
+          depsWithAudit()
+        )
+      ).rejects.toMatchObject({ code: 'OAUTH_ACCOUNT_EXISTS', statusCode: 409 });
+    } finally {
+      createSpy.mockRestore();
+    }
+
+    expect(deps.audit.logs).toEqual([
+      expect.objectContaining({
+        action: 'oauth_login',
+        status: 'failure',
+        provider: 'google',
+        metadata: { reason: 'OAuth account or identity already exists' }
+      })
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// linkOAuthAccount
+// ---------------------------------------------------------------------------
+describe('linkOAuthAccount', () => {
+  let deps = makeDeps();
+  let userId: string;
+
+  beforeEach(async () => {
+    deps = makeDeps();
+    const user = await deps.users.create({
+      username: 'localuser',
+      email: 'local@example.com',
+      password: 'hashed-password',
+      isVerified: true
+    });
+    userId = user.id;
+  });
+
+  const linkDeps = () => ({
+    userDatabase: deps.users,
+    refreshTokenDatabase: deps.tokens,
+    email: deps.email,
+    auditDatabase: deps.audit
+  });
+
+  it('adds the provider identity without changing the primary provider and revokes sessions', async () => {
+    await deps.tokens.create({
+      lookupId: 'lookup-1',
+      token: 'hashed-refresh-token',
+      user: userId,
+      family: 'family-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      consumed: false,
+      tokenVersion: 0
+    });
+
+    const linked = await linkOAuthAccount(
+      { userId, provider: 'google', profileId: 'google-123' },
+      linkDeps(),
+      { ip: '127.0.0.1', userAgent: 'test-agent' }
+    );
+
+    expect(linked).toMatchObject({
+      id: userId,
+      provider: 'local',
+      googleId: 'google-123',
+      tokenVersion: 1
+    });
+    expect(deps.users.users[0].provider).toBe('local');
+    expect(deps.users.users[0].googleId).toBe('google-123');
+    expect(deps.tokens.tokens).toHaveLength(0);
+    expect(deps.email.oauthLinked).toEqual([{ to: 'local@example.com', provider: 'google' }]);
+    expect(deps.audit.logs).toEqual([
+      expect.objectContaining({
+        user: userId,
+        action: 'oauth_login',
+        status: 'success',
+        provider: 'google',
+        metadata: { reason: 'Provider explicitly linked to authenticated account' }
+      })
+    ]);
+  });
+
+  it('can link a second provider to a social account without flipping provider', async () => {
+    const user = deps.users.users[0];
+    user.provider = 'github';
+    user.githubId = 'github-1';
+
+    const linked = await linkOAuthAccount(
+      { userId, provider: 'google', profileId: 'google-123' },
+      linkDeps()
+    );
+
+    expect(linked.provider).toBe('github');
+    expect(linked.githubId).toBe('github-1');
+    expect(linked.googleId).toBe('google-123');
+    expect(linked.tokenVersion).toBe(1);
+  });
+
+  it('is idempotent when the same provider identity is already linked', async () => {
+    const user = deps.users.users[0];
+    user.googleId = 'google-123';
+
+    const linked = await linkOAuthAccount(
+      { userId, provider: 'google', profileId: 'google-123' },
+      linkDeps()
+    );
+
+    expect(linked.tokenVersion).toBe(0);
+    expect(deps.tokens.tokens).toHaveLength(0);
+    expect(deps.email.oauthLinked).toHaveLength(0);
+    expect(deps.audit.logs).toHaveLength(0);
+  });
+
+  it('rejects replacing a different identity for the same provider', async () => {
+    const user = deps.users.users[0];
+    user.googleId = 'existing-google';
+
+    await expect(
+      linkOAuthAccount({ userId, provider: 'google', profileId: 'google-123' }, linkDeps())
+    ).rejects.toMatchObject({ code: 'OAUTH_LINK_INVALID', statusCode: 409 });
+
+    expect(user.googleId).toBe('existing-google');
+    expect(user.tokenVersion).toBe(0);
+  });
+
+  it('rejects a provider identity already linked to another account', async () => {
+    await deps.users.create({
+      username: 'otheruser',
+      email: 'other@example.com',
+      password: 'hashed-password',
+      isVerified: true,
+      provider: 'google',
+      googleId: 'google-123'
+    });
+
+    await expect(
+      linkOAuthAccount({ userId, provider: 'google', profileId: 'google-123' }, linkDeps())
+    ).rejects.toMatchObject({ code: 'OAUTH_LINK_INVALID', statusCode: 409 });
+
+    expect(deps.users.users.find((u) => u.id === userId)!.googleId).toBeUndefined();
+  });
+
+  it('maps a uniqueness race to OAUTH_LINK_INVALID', async () => {
+    const spy = vi
+      .spyOn(deps.users, 'findOneAndUpdate')
+      .mockRejectedValueOnce(new DuplicateKeyError('googleId'));
+
+    try {
+      await expect(
+        linkOAuthAccount({ userId, provider: 'google', profileId: 'google-123' }, linkDeps())
+      ).rejects.toMatchObject({ code: 'OAUTH_LINK_INVALID', statusCode: 409 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('throws SESSION_CHANGED when the user changes while linking', async () => {
+    const spy = vi.spyOn(deps.users, 'findOneAndUpdate').mockResolvedValueOnce(null);
+
+    try {
+      await expect(
+        linkOAuthAccount({ userId, provider: 'google', profileId: 'google-123' }, linkDeps())
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED', statusCode: 401 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('throws USER_NOT_FOUND when the authenticated user no longer exists', async () => {
+    await expect(
+      linkOAuthAccount(
+        { userId: 'missing-user', provider: 'google', profileId: 'google-123' },
+        linkDeps()
+      )
+    ).rejects.toMatchObject({ code: 'USER_NOT_FOUND', statusCode: 404 });
+  });
+
+  it('does not fail the link when token cleanup or notification fails', async () => {
+    const deleteSpy = vi
+      .spyOn(deps.tokens, 'deleteMany')
+      .mockRejectedValueOnce(new Error('token store down'));
+    const emailSpy = vi
+      .spyOn(deps.email, 'sendOAuthAccountLinked')
+      .mockRejectedValueOnce(new Error('SMTP down'));
+
+    try {
+      const linked = await linkOAuthAccount(
+        { userId, provider: 'google', profileId: 'google-123' },
+        linkDeps()
+      );
+
+      expect(linked.googleId).toBe('google-123');
+      expect(linked.tokenVersion).toBe(1);
+    } finally {
+      deleteSpy.mockRestore();
+      emailSpy.mockRestore();
+    }
   });
 });

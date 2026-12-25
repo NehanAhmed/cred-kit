@@ -1,5 +1,6 @@
 import {
   DuplicateKeyError,
+  REQUIRED_ADAPTER_CAPABILITIES,
   type RefreshToken,
   type RefreshTokenDatabaseAdapter
 } from '@cred-kit/core';
@@ -95,6 +96,7 @@ export const createRefreshTokenAdapter = (
   RefreshTokenModel: MongooseModel
 ): RefreshTokenDatabaseAdapter => {
   return {
+    capabilities: REQUIRED_ADAPTER_CAPABILITIES,
     findOne: async (filter) => {
       const document = await RefreshTokenModel.findOne(buildTokenFilter(filter))
         .setOptions({ strictQuery: false })

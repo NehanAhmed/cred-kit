@@ -4,7 +4,8 @@ import {
   passwordForgotSchema,
   passwordResetSchema,
   profileSchema,
-  registerSchema
+  registerSchema,
+  resendVerificationSchema
 } from '@cred-kit/core';
 import cookieParser from 'cookie-parser';
 import express, { type Router } from 'express';
@@ -31,7 +32,7 @@ export const createRouter = (config: ResolvedCredExpressConfig, deps: CredCoreDe
   const oauth = createOAuthController(config, deps);
 
   const limiters = createRateLimiters(config.rateLimits, config.rateLimitStoreFactory);
-  const requireAuth = createRequireAuth(config);
+  const requireAuth = createRequireAuth(config, deps.userDatabase);
 
   const authRouter = express.Router();
 
@@ -45,9 +46,15 @@ export const createRouter = (config: ResolvedCredExpressConfig, deps: CredCoreDe
 
   authRouter.post('/', limiters.register, validate(registerSchema), auth.register);
   authRouter.post('/login', limiters.login, validate(loginSchema), auth.login);
-  authRouter.post('/logout', limiters.logout, requireAuth, auth.logout);
+  authRouter.post('/logout', limiters.logout, auth.logout);
   authRouter.post('/refresh', limiters.refresh, auth.refresh);
   authRouter.get('/verify-email/:token', limiters.verifyEmail, auth.verifyEmail);
+  authRouter.post(
+    '/resend-verification',
+    limiters.resendVerification,
+    validate(resendVerificationSchema),
+    auth.resendVerification
+  );
   authRouter.post(
     '/forgot-password',
     limiters.forgotPassword,
@@ -55,16 +62,17 @@ export const createRouter = (config: ResolvedCredExpressConfig, deps: CredCoreDe
     auth.forgotPassword
   );
   authRouter.post(
-    '/reset-password/:token',
+    '/reset-password',
     limiters.resetPassword,
     validate(passwordResetSchema),
     auth.resetPassword
   );
-  authRouter.get('/reset-password/:token', limiters.resetPassword, auth.resetPasswordRedirect);
 
   authRouter.get('/google', limiters.oauth, oauth.startGoogle);
+  authRouter.get('/google/link', limiters.oauth, requireAuth, oauth.startGoogleLink);
   authRouter.get('/google/callback', limiters.oauth, oauth.callbackGoogle);
   authRouter.get('/github', limiters.oauth, oauth.startGitHub);
+  authRouter.get('/github/link', limiters.oauth, requireAuth, oauth.startGitHubLink);
   authRouter.get('/github/callback', limiters.oauth, oauth.callbackGitHub);
 
   const profileRouter = express.Router();

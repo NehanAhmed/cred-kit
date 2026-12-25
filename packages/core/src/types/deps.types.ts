@@ -18,6 +18,12 @@ export type CreateUserInput = RegisterRequest & {
 } & Partial<
     Pick<
       User,
+      | 'verificationToken'
+      | 'verificationTokenExpires'
+      | 'verificationTokenLookup'
+      | 'verificationSentAt'
+      | 'unverifiedExpiresAt'
+      | 'tokenVersion'
       | 'provider'
       | 'googleId'
       | 'githubId'
@@ -32,12 +38,35 @@ export type CreateUserInput = RegisterRequest & {
   >;
 
 /**
+ * Capabilities a storage adapter must provide for the authentication security
+ * model to hold. Declarations make missing capabilities fail at startup; the
+ * conformance suite proves the declared semantics.
+ */
+export interface AdapterCapabilities {
+  readonly contractVersion: 1;
+  /** `findOneAndUpdate` is a real atomic compare-and-set operation. */
+  readonly atomicCompareAndSet: true;
+  /** Native uniqueness violations are translated to `DuplicateKeyError`. */
+  readonly uniqueConstraints: true;
+  /** `$gt`, `$gte`, `$lt`, `$lte`, and `$ne` filters are supported. */
+  readonly queryOperators: true;
+}
+
+export const REQUIRED_ADAPTER_CAPABILITIES: AdapterCapabilities = Object.freeze({
+  contractVersion: 1,
+  atomicCompareAndSet: true,
+  uniqueConstraints: true,
+  queryOperators: true
+} as const);
+
+/**
  * Storage adapters must translate native uniqueness violations (for example,
  * MongoDB error code 11000) into `DuplicateKeyError` from
  * `../errors/duplicate-key-error.js`. Core services never inspect driver
  * specific error codes.
  */
 export interface UserDatabaseAdapter {
+  readonly capabilities: AdapterCapabilities;
   findOne(filter: Partial<User>): Promise<User | null>;
   create(user: CreateUserInput): Promise<User>;
   delete(id: string): Promise<void>;
@@ -52,6 +81,7 @@ export interface UserDatabaseAdapter {
 }
 
 export interface RefreshTokenDatabaseAdapter {
+  readonly capabilities: AdapterCapabilities;
   findOne(filter: Partial<RefreshToken>): Promise<RefreshToken | null>;
   create(token: RefreshToken): Promise<RefreshToken>;
   delete(token: string): Promise<void>;
@@ -69,7 +99,13 @@ export interface RefreshTokenDatabaseAdapter {
 
 export interface EmailAdapter {
   sendEmailVerification(email: string, rawToken: string): Promise<void>;
-  sendPasswordReset(email: string, rawToken: string): Promise<void>;
+  /**
+   * Sends a password-reset email containing the already-built reset URL. The
+   * adapter must not move the token out of the URL fragment.
+   */
+  sendPasswordReset(email: string, resetUrl: string): Promise<void>;
+  /** Optional security notification sent after an OAuth identity is linked. */
+  sendOAuthAccountLinked?(email: string, provider: 'google' | 'github'): Promise<void>;
 }
 
 export interface AuditLogFilter {

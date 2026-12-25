@@ -70,6 +70,7 @@
     "mongoose": "^9.11.4"
   },
   "devDependencies": {
+    "@cred-kit/adapter-conformance": "workspace:*",
     "@cred-kit/core": "workspace:*",
     "@types/node": "^26.6.6",
     "eslint": "^10.15.0",

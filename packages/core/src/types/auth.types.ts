@@ -5,6 +5,12 @@ export interface User extends RegisterRequest {
   verificationTokenExpires: Date | null;
   /** Public lookup id used to find a user by an opaque verification token. */
   verificationTokenLookup?: string | null;
+  /** When the latest verification email was sent; drives resend cooldown. */
+  verificationSentAt?: Date | null;
+  /** Unverified accounts become reclaimable/deletable after this date. */
+  unverifiedExpiresAt?: Date | null;
+  /** Incremented whenever existing sessions must be revoked. */
+  tokenVersion: number;
   resetPasswordToken: string | null;
   resetPasswordExpires: Date | null;
   /** Public lookup id used to find a user by an opaque reset token. */
@@ -50,6 +56,7 @@ export interface JWTPayload {
   email: string;
   username: string;
   tokenType: 'access' | 'refresh';
+  tokenVersion: number;
   iat?: number;
   exp?: number;
 }
@@ -70,6 +77,8 @@ export interface RefreshToken {
   family: string;
   expiresAt: Date;
   consumed: boolean;
+  /** User token version in force when this token was issued. */
+  tokenVersion?: number;
 }
 
 export type UserWithoutPassword = Omit<User, 'password'>;

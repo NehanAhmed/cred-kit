@@ -209,6 +209,7 @@ describe('updatePassword', () => {
     expect(await bcrypt.compare(newPassword, user.password)).toBe(true);
     expect(user.loginAttempts).toBe(0);
     expect(user.lockoutUntil).toBeNull();
+    expect(user.tokenVersion).toBe(1);
     expect(deps.tokens.tokens).toHaveLength(0);
 
     expect(deps.audit.logs).toEqual([
@@ -216,7 +217,7 @@ describe('updatePassword', () => {
     ]);
   });
 
-  it('leaves the password unchanged when token revocation fails so the change can be retried', async () => {
+  it('keeps the password change and tokenVersion bump when token cleanup fails', async () => {
     const revokeSpy = vi
       .spyOn(deps.tokens, 'deleteMany')
       .mockRejectedValueOnce(new Error('token store down'));
@@ -228,24 +229,43 @@ describe('updatePassword', () => {
           { userId },
           passwordDeps()
         )
-      ).rejects.toThrow('token store down');
-
-      const user = deps.users.users.find((u) => u.id === userId)!;
-      expect(await bcrypt.compare(CURRENT_PASSWORD, user.password)).toBe(true);
-      expect(await bcrypt.compare(newPassword, user.password)).toBe(false);
+      ).resolves.toMatchObject({ id: userId });
     } finally {
       revokeSpy.mockRestore();
     }
 
-    // The same current password can be used again once revocation recovers.
-    await updatePassword(
-      { currentPassword: CURRENT_PASSWORD, newPassword },
-      { userId },
-      passwordDeps()
-    );
-
     const user = deps.users.users.find((u) => u.id === userId)!;
     expect(await bcrypt.compare(newPassword, user.password)).toBe(true);
+    // Advancing tokenVersion is what invalidates outstanding JWTs; refresh
+    // cleanup is best-effort. A retry with the old password must now fail.
+    expect(user.tokenVersion).toBe(1);
+    await expect(
+      updatePassword(
+        { currentPassword: CURRENT_PASSWORD, newPassword: 'AnotherPass1' },
+        { userId },
+        passwordDeps()
+      )
+    ).rejects.toMatchObject({ code: 'INVALID_CURRENT_PASSWORD' });
+  });
+
+  it('throws SESSION_CHANGED when the account changes mid-update', async () => {
+    const spy = vi.spyOn(deps.users, 'findOneAndUpdate').mockResolvedValueOnce(null);
+
+    try {
+      await expect(
+        updatePassword(
+          { currentPassword: CURRENT_PASSWORD, newPassword },
+          { userId },
+          passwordDeps()
+        )
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED', statusCode: 401 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    const user = deps.users.users.find((u) => u.id === userId)!;
+    expect(await bcrypt.compare(CURRENT_PASSWORD, user.password)).toBe(true);
+    expect(user.tokenVersion).toBe(0);
   });
 
   it('throws INVALID_CURRENT_PASSWORD and audits the failure for a wrong current password', async () => {

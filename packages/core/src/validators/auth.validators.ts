@@ -27,7 +27,12 @@ export const passwordForgotSchema = z.object({
 });
 
 export const passwordResetSchema = z.object({
+  token: z.string().min(1, 'Reset token is required'),
   password: passwordSchema
+});
+
+export const resendVerificationSchema = z.object({
+  email: z.email()
 });
 
 export const profileSchema = z.object({

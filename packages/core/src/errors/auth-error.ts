@@ -21,6 +21,9 @@ export type AuthErrorCode =
   | 'OAUTH_INVALID_USER'
   | 'SOCIAL_LOGIN_ACCOUNT'
   | 'INVALID_CURRENT_PASSWORD'
+  | 'SESSION_CHANGED'
+  | 'OAUTH_ACCOUNT_EXISTS'
+  | 'OAUTH_LINK_INVALID'
   | 'DUPLICATE_KEY';
 
 export class AuthError extends Error {

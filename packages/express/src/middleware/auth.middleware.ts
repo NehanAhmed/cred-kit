@@ -1,8 +1,21 @@
-import { assertJwtSecret, verifyAccessToken, type JWTPayload } from '@cred-kit/core';
+import {
+  assertJwtSecret,
+  assertUserAdapterContract,
+  verifyAccessToken,
+  type JWTPayload,
+  type UserDatabaseAdapter
+} from '@cred-kit/core';
 import type { RequestHandler } from 'express';
 import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError } from '../helpers/api.helper.js';
 import { readCookie, setAuthenticatedUser } from '../helpers/request.helper.js';
+
+/**
+ * Returns whether the session represented by a verified access-token payload
+ * is still valid. Hosts with a custom revocation store can use this instead of
+ * supplying a `UserDatabaseAdapter`.
+ */
+export type CredSessionVerifier = (payload: JWTPayload) => Promise<boolean>;
 
 /** Options for {@link createAuthGuard}. */
 export interface CredAuthGuardOptions {
@@ -10,18 +23,37 @@ export interface CredAuthGuardOptions {
   jwtSecret: string;
   /** Access-token cookie name. Defaults to `token`. */
   cookieName?: string;
+  /**
+   * User adapter used to check that the account still exists, is verified,
+   * and has the same `tokenVersion` as the access token.
+   */
+  userDatabase?: UserDatabaseAdapter;
+  /**
+   * Custom session checker, for hosts that do not expose a user adapter.
+   * Exactly one of `userDatabase` or `verifySession` is required.
+   */
+  verifySession?: CredSessionVerifier;
 }
 
-/**
- * Reads the access-token cookie, verifies it with core's HS256 verifier, and
- * attaches the payload to `req.user` (and `res.locals.credUser` for the
- * router's own controllers).
- *
- * A missing cookie is `401 Unauthorized`; an invalid, expired, or refresh-type
- * token is `401 Invalid token` — the same split the shipped API uses.
- */
-const createAuthMiddleware = (jwtSecret: string, accessTokenCookieName: string): RequestHandler => {
-  return (req, res, next) => {
+const createUserDatabaseVerifier =
+  (userDatabase: UserDatabaseAdapter): CredSessionVerifier =>
+  async (payload) => {
+    const user = await userDatabase.findOne({ id: payload.id });
+
+    return (
+      user !== null &&
+      user.isVerified &&
+      Number.isInteger(user.tokenVersion) &&
+      user.tokenVersion === payload.tokenVersion
+    );
+  };
+
+const createAuthMiddleware = (
+  jwtSecret: string,
+  accessTokenCookieName: string,
+  verifySession: CredSessionVerifier
+): RequestHandler => {
+  return async (req, res, next) => {
     const token = readCookie(req, accessTokenCookieName);
 
     if (!token) {
@@ -29,32 +61,66 @@ const createAuthMiddleware = (jwtSecret: string, accessTokenCookieName: string):
       return;
     }
 
+    let payload: JWTPayload;
     try {
-      const user: JWTPayload = verifyAccessToken(token, jwtSecret);
-      req.user = user;
-      setAuthenticatedUser(res, user);
-      next();
+      payload = verifyAccessToken(token, jwtSecret);
     } catch {
       sendError(res, 'Invalid token', 401);
+      return;
     }
+
+    let sessionValid = false;
+    try {
+      sessionValid = await verifySession(payload);
+    } catch {
+      // A storage failure must never turn into an authenticated request.
+      sessionValid = false;
+    }
+
+    if (!sessionValid) {
+      sendError(res, 'Invalid token', 401);
+      return;
+    }
+
+    req.user = payload;
+    setAuthenticatedUser(res, payload);
+    next();
   };
 };
 
 /** Builds the auth middleware used by the router's protected routes. */
-export const createRequireAuth = (config: ResolvedCredExpressConfig): RequestHandler =>
-  createAuthMiddleware(config.jwtSecret, config.cookies.accessTokenName);
+export const createRequireAuth = (
+  config: ResolvedCredExpressConfig,
+  userDatabase: UserDatabaseAdapter
+): RequestHandler => {
+  assertUserAdapterContract(userDatabase);
+
+  return createAuthMiddleware(
+    config.jwtSecret,
+    config.cookies.accessTokenName,
+    createUserDatabaseVerifier(userDatabase)
+  );
+};
 
 /**
  * Exported auth guard for host routes outside the cred-kit router.
  *
  * ```ts
- * app.get('/dashboard', createAuthGuard({ jwtSecret: process.env.JWT_SECRET! }), (req, res) => {
+ * const guard = createAuthGuard({
+ *   jwtSecret: process.env.JWT_SECRET!,
+ *   userDatabase
+ * });
+ *
+ * app.get('/dashboard', guard, (req, res) => {
  *   res.json({ user: req.user });
  * });
  * ```
  *
  * The guard reads the access-token cookie itself, so the host does not need to
- * mount `cookie-parser` first. It sets `req.user` to the verified JWT payload.
+ * mount `cookie-parser` first. Verifying the signature is not enough: the
+ * account must still exist, be verified, and carry the same `tokenVersion`, so
+ * password resets, password changes, provider changes, and account deletion
+ * invalidate existing access tokens.
  */
 export const createAuthGuard = (options: CredAuthGuardOptions): RequestHandler => {
   if (options === null || typeof options !== 'object') {
@@ -69,5 +135,17 @@ export const createAuthGuard = (options: CredAuthGuardOptions): RequestHandler =
     throw new Error('@cred-kit/express: "cookieName" must be a non-empty string');
   }
 
-  return createAuthMiddleware(options.jwtSecret, cookieName);
+  let verifySession: CredSessionVerifier;
+  if (typeof options.verifySession === 'function') {
+    verifySession = options.verifySession;
+  } else if (options.userDatabase !== undefined) {
+    assertUserAdapterContract(options.userDatabase);
+    verifySession = createUserDatabaseVerifier(options.userDatabase);
+  } else {
+    throw new Error(
+      '@cred-kit/express: "createAuthGuard" requires a "userDatabase" adapter or a "verifySession" function'
+    );
+  }
+
+  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession);
 };

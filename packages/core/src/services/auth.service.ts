@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
 import { AuthError } from '../errors/auth-error.js';
 import { LoginRequest, RegisterRequest, User } from '../types/auth.types.js';
 import {
@@ -17,6 +18,42 @@ import {
 import { logAuditEvent } from '../helpers/audit.helper.js';
 import { DuplicateKeyError } from '../errors/duplicate-key-error.js';
 import { resolveConfig, type CredConfig } from '../config.js';
+import {
+  assertRefreshTokenAdapterContract,
+  assertUserAdapterContract
+} from '../helpers/adapter.helper.js';
+
+const dummyHashCache = new Map<number, string>();
+
+const getDummyPasswordHash = async (rounds: number): Promise<string> => {
+  let hash = dummyHashCache.get(rounds);
+  if (!hash) {
+    hash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), rounds);
+    dummyHashCache.set(rounds, hash);
+  }
+  return hash;
+};
+
+const buildPasswordResetUrl = (config: CredConfig, token: string): string => {
+  const configured = config.passwordResetPageUrl;
+  if (!configured) {
+    throw new Error('cred-kit: "passwordResetPageUrl" is required to send password reset emails');
+  }
+
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error('cred-kit: "passwordResetPageUrl" must be an absolute URL');
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('cred-kit: "passwordResetPageUrl" must use http or https');
+  }
+
+  url.hash = `token=${encodeURIComponent(token)}`;
+  return url.toString();
+};
 
 export async function register(
   input: RegisterRequest,
@@ -29,14 +66,27 @@ export async function register(
   config: Partial<CredConfig> = {}
 ) {
   const cfg = resolveConfig(config);
+  assertUserAdapterContract(deps.userDatabase);
   const { email: rawEmail, username, password, bio, phoneNumber, gender } = input;
   const email = rawEmail.toLowerCase().trim();
+  const now = new Date();
 
   const [byUsername, byEmail] = await Promise.all([
     deps.userDatabase.findOne({ username }),
     deps.userDatabase.findOne({ email })
   ]);
-  if (byUsername || byEmail) {
+
+  const existing = byEmail ?? byUsername;
+  const reclaimable =
+    existing !== null &&
+    !existing.isVerified &&
+    existing.unverifiedExpiresAt !== null &&
+    existing.unverifiedExpiresAt !== undefined &&
+    existing.unverifiedExpiresAt <= now &&
+    (!byEmail || byEmail.id === existing.id) &&
+    (!byUsername || byUsername.id === existing.id);
+
+  if ((byUsername || byEmail) && !reclaimable) {
     await logAuditEvent(
       {
         action: 'register',
@@ -52,25 +102,76 @@ export async function register(
 
   const hashedPassword = await bcrypt.hash(password, cfg.passwordHashRounds);
   const { rawToken, hashedToken, lookupId } = await generateToken(32, config);
+  const verificationTokenExpires = new Date(now.getTime() + cfg.verificationTokenTtlMs);
+  const unverifiedExpiresAt = new Date(now.getTime() + cfg.unverifiedAccountTtlMs);
 
   let user: User;
   try {
-    // A concurrent registration can pass the pre-check above and lose the
-    // unique-index race; the adapter translates E11000 into
-    // `DuplicateKeyError`, which must not escape as a raw driver error.
-    user = await deps.userDatabase.create({
-      email,
-      username,
-      password: hashedPassword,
-      bio,
-      phoneNumber,
-      gender,
-      verificationToken: hashedToken,
-      verificationTokenExpires: new Date(Date.now() + cfg.verificationTokenTtlMs),
-      verificationTokenLookup: lookupId
-    });
+    if (reclaimable && existing) {
+      // Expired, unverified registrations are unowned. Replacing the pending
+      // record atomically lets the address/username be reclaimed without
+      // waiting for MongoDB's TTL monitor.
+      const reclaimed = await deps.userDatabase.findOneAndUpdate(
+        {
+          id: existing.id,
+          email: existing.email,
+          username: existing.username,
+          isVerified: false,
+          unverifiedExpiresAt: { $lte: now }
+        },
+        {
+          email,
+          username,
+          password: hashedPassword,
+          bio,
+          phoneNumber,
+          gender,
+          provider: 'local',
+          googleId: undefined,
+          githubId: undefined,
+          avatar: null,
+          isVerified: false,
+          verificationToken: hashedToken,
+          verificationTokenExpires,
+          verificationTokenLookup: lookupId,
+          verificationSentAt: now,
+          unverifiedExpiresAt,
+          resetPasswordToken: null,
+          resetPasswordExpires: null,
+          resetPasswordTokenLookup: null,
+          loginAttempts: 0,
+          lockoutUntil: null,
+          tokenVersion: 0
+        }
+      );
+      if (!reclaimed) {
+        throw new AuthError('USER_EXISTS', 'User already exists', 400);
+      }
+      user = reclaimed;
+    } else {
+      // A concurrent registration can pass the pre-check above and lose the
+      // unique-index race; the adapter translates E11000 into
+      // `DuplicateKeyError`, which must not escape as a raw driver error.
+      user = await deps.userDatabase.create({
+        email,
+        username,
+        password: hashedPassword,
+        bio,
+        phoneNumber,
+        gender,
+        verificationToken: hashedToken,
+        verificationTokenExpires,
+        verificationTokenLookup: lookupId,
+        verificationSentAt: now,
+        unverifiedExpiresAt,
+        tokenVersion: 0
+      });
+    }
   } catch (error: unknown) {
-    if (error instanceof DuplicateKeyError) {
+    if (
+      error instanceof DuplicateKeyError ||
+      (error instanceof AuthError && error.code === 'USER_EXISTS')
+    ) {
       await logAuditEvent(
         {
           action: 'register',
@@ -93,15 +194,13 @@ export async function register(
   try {
     await deps.email.sendEmailVerification(user.email, rawToken);
   } catch {
-    await deps.userDatabase.delete(user.id).catch(() => {
-      throw new AuthError(
-        'USER_DELETION_FAILED',
-        'Failed to delete user after email send failure. Please contact support.',
-        500
-      );
-    });
+    // Keep the pending account: it can be retried through resend-verification
+    // and will expire automatically if it is never verified. Clearing the send
+    // timestamp lets the user request an immediate resend after an outage.
+    await deps.userDatabase.update(user.id, { verificationSentAt: null }).catch(() => {});
     await logAuditEvent(
       {
+        user: user.id,
         action: 'register',
         status: 'failure',
         ip: context.ip,
@@ -134,6 +233,7 @@ export async function verifyEmail(
   deps: { userDatabase: UserDatabaseAdapter; auditDatabase?: AuditDatabaseAdapter },
   context: { ip?: string; userAgent?: string } = {}
 ) {
+  assertUserAdapterContract(deps.userDatabase);
   const lookupId = parseTokenLookupId(token);
   const user = lookupId
     ? await deps.userDatabase.findOne({ verificationTokenLookup: lookupId })
@@ -175,6 +275,8 @@ export async function verifyEmail(
       verificationToken: null,
       verificationTokenExpires: null,
       verificationTokenLookup: null,
+      verificationSentAt: null,
+      unverifiedExpiresAt: null,
       isVerified: true
     }
   );
@@ -207,6 +309,92 @@ export async function verifyEmail(
   return { isVerified: true };
 }
 
+export async function resendVerification(
+  input: { email: string },
+  deps: {
+    userDatabase: UserDatabaseAdapter;
+    email: EmailAdapter;
+    auditDatabase?: AuditDatabaseAdapter;
+  },
+  context: { ip?: string; userAgent?: string } = {},
+  config: Partial<CredConfig> = {}
+): Promise<void> {
+  const cfg = resolveConfig(config);
+  assertUserAdapterContract(deps.userDatabase);
+  const email = input.email.trim().toLowerCase();
+  const user = await deps.userDatabase.findOne({ email });
+  const now = new Date();
+
+  if (
+    !user ||
+    user.isVerified ||
+    user.provider !== 'local' ||
+    (user.unverifiedExpiresAt !== undefined &&
+      user.unverifiedExpiresAt !== null &&
+      user.unverifiedExpiresAt <= now)
+  ) {
+    return;
+  }
+
+  const cooldownCutoff = new Date(now.getTime() - cfg.verificationResendCooldownMs);
+  if (
+    user.verificationSentAt !== undefined &&
+    user.verificationSentAt !== null &&
+    user.verificationSentAt > cooldownCutoff
+  ) {
+    return;
+  }
+
+  const { rawToken, hashedToken, lookupId } = await generateToken(32, config);
+  const rotated = await deps.userDatabase.findOneAndUpdate(
+    {
+      id: user.id,
+      isVerified: false,
+      verificationSentAt: user.verificationSentAt ?? null
+    },
+    {
+      verificationToken: hashedToken,
+      verificationTokenExpires: new Date(now.getTime() + cfg.verificationTokenTtlMs),
+      verificationTokenLookup: lookupId,
+      verificationSentAt: now,
+      unverifiedExpiresAt: new Date(now.getTime() + cfg.unverifiedAccountTtlMs)
+    }
+  );
+
+  if (!rotated) {
+    return;
+  }
+
+  try {
+    await deps.email.sendEmailVerification(rotated.email, rawToken);
+  } catch {
+    await logAuditEvent(
+      {
+        user: rotated.id,
+        action: 'email_verification',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: 'Failed to resend verification email' }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    return;
+  }
+
+  await logAuditEvent(
+    {
+      user: rotated.id,
+      action: 'email_verification',
+      status: 'success',
+      ip: context.ip,
+      userAgent: context.userAgent,
+      metadata: { reason: 'Verification email resent' }
+    },
+    { auditDatabase: deps.auditDatabase }
+  );
+}
+
 export async function login(
   input: LoginRequest,
   deps: {
@@ -218,11 +406,31 @@ export async function login(
   context: { ip?: string; userAgent?: string } = {}
 ) {
   const cfg = resolveConfig(config);
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
 
   const user = await deps.userDatabase.findOneByTwoConditions(
     { username: input.username },
     { email: input.email?.toLowerCase().trim() }
   );
+  const now = new Date();
+  const lockActive = user !== null && user.lockoutUntil !== null && user.lockoutUntil > now;
+  const unverifiedExpired =
+    user !== null &&
+    !user.isVerified &&
+    user.unverifiedExpiresAt !== null &&
+    user.unverifiedExpiresAt !== undefined &&
+    user.unverifiedExpiresAt <= now;
+
+  // Unknown, locked, and expired-unverified accounts all take the same
+  // bcrypt cost path and return the same error. Never compare the real
+  // password while locked: that would turn the lockout response into an
+  // online password oracle.
+  const hashToCompare =
+    user && !lockActive && !unverifiedExpired && user.password
+      ? user.password
+      : await getDummyPasswordHash(cfg.passwordHashRounds);
+  const isPasswordValid = await bcrypt.compare(input.password, hashToCompare);
 
   if (!user) {
     await logAuditEvent(
@@ -238,7 +446,7 @@ export async function login(
     throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
 
-  if (user.lockoutUntil && user.lockoutUntil > new Date()) {
+  if (lockActive || unverifiedExpired) {
     await logAuditEvent(
       {
         user: user.id,
@@ -246,51 +454,12 @@ export async function login(
         status: 'failure',
         ip: context.ip,
         userAgent: context.userAgent,
-        metadata: { reason: 'Account locked' }
+        metadata: { reason: lockActive ? 'Account locked' : 'Unverified account expired' }
       },
       { auditDatabase: deps.auditDatabase }
     );
-    throw new AuthError(
-      'ACCOUNT_LOCKED',
-      'Account locked due to too many failed login attempts. Please try again later.',
-      401
-    );
+    throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
-
-  if (user.provider !== 'local') {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: `Account uses ${user.provider} login`, provider: user.provider }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
-    throw new AuthError(
-      'INVALID_LOGIN_METHOD',
-      `This account uses ${user.provider} login. Please sign in with ${user.provider}.`,
-      400
-    );
-  }
-
-  if (!user.isVerified) {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'Email not verified' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
-    throw new AuthError('EMAIL_NOT_VERIFIED', 'Please verify your email first.', 401);
-  }
-  const isPasswordValid = await bcrypt.compare(input.password, user.password);
 
   if (!isPasswordValid) {
     const loginAttempts = await deps.userDatabase.incrementLoginAttempts(user.id);
@@ -324,6 +493,41 @@ export async function login(
     );
     throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
+
+  if (user.provider !== 'local') {
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'login',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: `Account uses ${user.provider} login`, provider: user.provider }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError(
+      'INVALID_LOGIN_METHOD',
+      `This account uses social login method. Please sign in with respective social login method.`,
+      400
+    );
+  }
+
+  if (!user.isVerified) {
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'login',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: 'Email not verified' }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError('EMAIL_NOT_VERIFIED', 'Please verify your email first.', 401);
+  }
+
   try {
     await deps.userDatabase.update(user.id, {
       lockoutUntil: null,
@@ -351,7 +555,12 @@ export async function login(
   }
 
   const accessToken = generateAccessToken(
-    { id: user.id, email: user.email, username: user.username },
+    {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      tokenVersion: user.tokenVersion
+    },
     config.jwtSecret,
     config
   );
@@ -363,7 +572,8 @@ export async function login(
     family: rtData.family,
     token: rtData.hashedToken,
     expiresAt: rtData.expiresAt,
-    consumed: false
+    consumed: false,
+    tokenVersion: user.tokenVersion
   });
 
   if (!refreshToken) {
@@ -400,24 +610,32 @@ export async function login(
 }
 
 export async function logout(
-  context: { rawToken: string; userId?: string; ip?: string; userAgent?: string },
+  context: { rawToken: string; ip?: string; userAgent?: string },
   deps: { refreshTokenDatabase: RefreshTokenDatabaseAdapter; auditDatabase?: AuditDatabaseAdapter }
 ) {
-  // Logout is idempotent: with no cookie there is simply nothing to
-  // delete, so the request still succeeds (the legacy API returned 200).
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  let revokedUserId: string | null = null;
+
+  // Logout is idempotent and needs only the refresh token: an expired access
+  // token must not prevent server-side revocation. The whole token family is
+  // removed so a concurrent rotation cannot leave a live successor.
   if (context.rawToken) {
     const lookupId = parseTokenLookupId(context.rawToken);
     if (lookupId) {
       const stored = await deps.refreshTokenDatabase.findOne({ lookupId });
       if (stored && (await verifyRawToken(context.rawToken, stored.token))) {
-        await deps.refreshTokenDatabase.delete(stored.token);
+        await deps.refreshTokenDatabase.deleteMany({
+          family: stored.family,
+          user: stored.user
+        });
+        revokedUserId = stored.user;
       }
     }
   }
 
   await logAuditEvent(
     {
-      user: context.userId,
+      user: revokedUserId,
       action: 'logout',
       status: 'success',
       ip: context.ip,
@@ -436,6 +654,8 @@ export async function refresh(
   },
   config: { jwtSecret: string } & Partial<CredConfig>
 ) {
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  assertUserAdapterContract(deps.userDatabase);
   if (!context.rawToken) {
     await logAuditEvent(
       {
@@ -522,6 +742,9 @@ export async function refresh(
   }
   const user = await deps.userDatabase.findOne({ id: claimed.user });
   if (!user) {
+    await deps.refreshTokenDatabase
+      .deleteMany({ family: claimed.family, user: claimed.user })
+      .catch(() => {});
     await logAuditEvent(
       {
         action: 'token_refresh',
@@ -534,6 +757,25 @@ export async function refresh(
     );
     throw new AuthError('UNEXPECTED_ERROR_OCCURRED', 'User not found.', 500);
   }
+
+  if (!Number.isInteger(claimed.tokenVersion) || claimed.tokenVersion !== user.tokenVersion) {
+    await deps.refreshTokenDatabase
+      .deleteMany({ family: claimed.family, user: claimed.user })
+      .catch(() => {});
+    await logAuditEvent(
+      {
+        user: user.id,
+        action: 'token_refresh',
+        status: 'failure',
+        ip: context.ip,
+        userAgent: context.userAgent,
+        metadata: { reason: 'Refresh token session version is no longer valid' }
+      },
+      { auditDatabase: deps.auditDatabase }
+    );
+    throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
+  }
+
   const rtData = await generateRefreshTokenData(config);
   const successor = await deps.refreshTokenDatabase.create({
     lookupId: rtData.lookupId,
@@ -541,7 +783,8 @@ export async function refresh(
     family: claimed.family,
     token: rtData.hashedToken,
     expiresAt: rtData.expiresAt,
-    consumed: false
+    consumed: false,
+    tokenVersion: user.tokenVersion
   });
   if (!successor) {
     throw new AuthError('REFRESH_TOKEN_CREATION_FAILED', 'Failed to create refresh token', 500);
@@ -562,7 +805,12 @@ export async function refresh(
   }
 
   const accessToken = generateAccessToken(
-    { id: user.id, email: user.email, username: user.username },
+    {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      tokenVersion: user.tokenVersion
+    },
     config.jwtSecret,
     config
   );
@@ -592,6 +840,7 @@ export async function forgotPassword(
   config: Partial<CredConfig> = {}
 ) {
   const cfg = resolveConfig(config);
+  assertUserAdapterContract(deps.userDatabase);
   const { email: rawEmail } = input;
   if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
     return { message: 'If an account exists, a password reset link has been sent' };
@@ -630,6 +879,8 @@ export async function forgotPassword(
   }
 
   const { rawToken: token, hashedToken, lookupId } = await generateToken(32, config);
+  // Validate reset-page configuration before mutating the account.
+  const resetUrl = buildPasswordResetUrl(cfg, token);
   try {
     await deps.userDatabase.update(user.id, {
       resetPasswordToken: hashedToken,
@@ -656,7 +907,7 @@ export async function forgotPassword(
   }
 
   try {
-    await deps.email.sendPasswordReset(user.email, token);
+    await deps.email.sendPasswordReset(user.email, resetUrl);
   } catch {
     await deps.userDatabase.update(user.id, {
       resetPasswordToken: null,
@@ -692,7 +943,7 @@ export async function forgotPassword(
     { auditDatabase: deps.auditDatabase }
   );
 
-  return { message: 'If an account exists, a password reset link has been sent.' };
+  return { message: 'If an account exists, a password reset link has been sent' };
 }
 
 export async function resetPassword(
@@ -706,6 +957,8 @@ export async function resetPassword(
   config: Partial<CredConfig> = {}
 ) {
   const cfg = resolveConfig(config);
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const lookupId = parseTokenLookupId(input.token);
   const user = lookupId
     ? await deps.userDatabase.findOne({ resetPasswordTokenLookup: lookupId })
@@ -746,7 +999,8 @@ export async function resetPassword(
     {
       id: user.id,
       resetPasswordToken: user.resetPasswordToken,
-      resetPasswordExpires: { $gt: new Date() }
+      resetPasswordExpires: { $gt: new Date() },
+      tokenVersion: user.tokenVersion
     },
     {
       password: hashedPassword,
@@ -754,7 +1008,8 @@ export async function resetPassword(
       resetPasswordExpires: null,
       resetPasswordTokenLookup: null,
       loginAttempts: 0,
-      lockoutUntil: null
+      lockoutUntil: null,
+      tokenVersion: user.tokenVersion + 1
     }
   );
   if (!updateUser) {

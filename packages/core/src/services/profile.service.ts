@@ -9,6 +9,10 @@ import {
 } from '../types/deps.types.js';
 import { logAuditEvent } from '../helpers/audit.helper.js';
 import { resolveConfig, type CredConfig } from '../config.js';
+import {
+  assertRefreshTokenAdapterContract,
+  assertUserAdapterContract
+} from '../helpers/adapter.helper.js';
 
 /**
  * Fields a user may see about themselves. Everything else (password, token
@@ -114,18 +118,22 @@ export async function updatePassword(
   }
 
   const hashedPassword = await bcrypt.hash(input.newPassword, cfg.passwordHashRounds);
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
 
-  // Revoke sessions before changing the credential. If revocation fails the
-  // password is still unchanged, so the caller can retry with the same
-  // current password instead of being locked out of the revocation step.
-  await deps.refreshTokenDatabase.deleteMany({ user: user.id });
-
+  // Change the credential and advance the session version in one atomic
+  // compare-and-set. A failure leaves the old password and version untouched.
+  let updated: User | null;
   try {
-    await deps.userDatabase.update(user.id, {
-      password: hashedPassword,
-      loginAttempts: 0,
-      lockoutUntil: null
-    });
+    updated = await deps.userDatabase.findOneAndUpdate(
+      { id: user.id, tokenVersion: user.tokenVersion },
+      {
+        password: hashedPassword,
+        tokenVersion: user.tokenVersion + 1,
+        loginAttempts: 0,
+        lockoutUntil: null
+      }
+    );
   } catch (error: unknown) {
     if (error instanceof DuplicateKeyError) {
       const field = error.field || 'field';
@@ -144,6 +152,18 @@ export async function updatePassword(
     }
     throw error;
   }
+
+  if (!updated) {
+    throw new AuthError(
+      'SESSION_CHANGED',
+      'Your session changed. Please sign in and try again.',
+      401
+    );
+  }
+
+  // The version mismatch above already makes every existing token unusable;
+  // deleting the refresh records is cleanup and must not fail the change.
+  await deps.refreshTokenDatabase.deleteMany({ user: user.id }).catch(() => {});
 
   await logAuditEvent(
     {
@@ -234,9 +254,14 @@ export async function deleteAccount(
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
   }
 
-  await deps.refreshTokenDatabase.deleteMany({ user: user.id });
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
 
+  // Removing the user first immediately invalidates access and refresh
+  // tokens (both guards and refresh load the user). Token cleanup is best
+  // effort and cannot resurrect a deleted account.
   await deps.userDatabase.delete(user.id);
+  await deps.refreshTokenDatabase.deleteMany({ user: user.id }).catch(() => {});
 
   await logAuditEvent(
     {

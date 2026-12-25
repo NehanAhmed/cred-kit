@@ -1,5 +1,7 @@
 import {
   assertJwtSecret,
+  assertRefreshTokenAdapterContract,
+  assertUserAdapterContract,
   resolveConfig as resolveCoreConfig,
   type AuditDatabaseAdapter,
   type CredConfig,
@@ -138,6 +140,7 @@ export interface CredRateLimits {
   forgotPassword: CredRateLimitRule;
   refresh: CredRateLimitRule;
   verifyEmail: CredRateLimitRule;
+  resendVerification: CredRateLimitRule;
   resetPassword: CredRateLimitRule;
   logout: CredRateLimitRule;
   oauth: CredRateLimitRule;
@@ -273,6 +276,11 @@ export const defaultCredRateLimits: CredRateLimits = {
     max: 10,
     message: 'Too many verification attempts, please try again later.'
   },
+  resendVerification: {
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    message: 'Too many verification email requests, please try again later.'
+  },
   resetPassword: {
     windowMs: 15 * 60 * 1000,
     max: 5,
@@ -299,25 +307,6 @@ export const defaultCredRateLimits: CredRateLimits = {
     message: 'Too many profile update attempts, please try again later.'
   }
 };
-
-const USER_ADAPTER_METHODS = [
-  'findOne',
-  'create',
-  'delete',
-  'update',
-  'findOneByTwoConditions',
-  'incrementLoginAttempts',
-  'findOneAndUpdate'
-] as const;
-
-const REFRESH_ADAPTER_METHODS = [
-  'findOne',
-  'create',
-  'delete',
-  'update',
-  'findOneAndUpdate',
-  'deleteMany'
-] as const;
 
 const AUDIT_ADAPTER_METHODS = ['create', 'find', 'count'] as const;
 const EMAIL_ADAPTER_METHODS = ['sendEmailVerification', 'sendPasswordReset'] as const;
@@ -492,8 +481,18 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
   }
 
   if (hasAdapters) {
-    assertAdapter('database.user', value.user, USER_ADAPTER_METHODS);
-    assertAdapter('database.refreshToken', value.refreshToken, REFRESH_ADAPTER_METHODS);
+    if (!isRecord(value.user)) {
+      throw new Error(`${PREFIX}: "database.user" adapter is required`);
+    }
+    if (!isRecord(value.refreshToken)) {
+      throw new Error(`${PREFIX}: "database.refreshToken" adapter is required`);
+    }
+
+    // Storage contracts are stronger than method presence: the adapter must
+    // declare the capabilities (atomic compare-and-set, unique constraints,
+    // query operators) the security model depends on.
+    assertUserAdapterContract(value.user as unknown as UserDatabaseAdapter);
+    assertRefreshTokenAdapterContract(value.refreshToken as unknown as RefreshTokenDatabaseAdapter);
 
     if (value.audit !== undefined) {
       assertAdapter('database.audit', value.audit, AUDIT_ADAPTER_METHODS);
@@ -502,9 +501,9 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
     return {
       kind: 'custom',
       adapters: {
-        user: value.user as UserDatabaseAdapter,
-        refreshToken: value.refreshToken as RefreshTokenDatabaseAdapter,
-        audit: value.audit as AuditDatabaseAdapter | undefined
+        user: value.user as unknown as UserDatabaseAdapter,
+        refreshToken: value.refreshToken as unknown as RefreshTokenDatabaseAdapter,
+        audit: value.audit as unknown as AuditDatabaseAdapter | undefined
       }
     };
   }
@@ -669,6 +668,11 @@ export const resolveCredRateLimits = (overrides: CredRateLimitsInput = {}): Cred
       defaultCredRateLimits.verifyEmail,
       overrides.verifyEmail
     ),
+    resendVerification: resolveRateLimitRule(
+      'resendVerification',
+      defaultCredRateLimits.resendVerification,
+      overrides.resendVerification
+    ),
     resetPassword: resolveRateLimitRule(
       'resetPassword',
       defaultCredRateLimits.resetPassword,
@@ -763,15 +767,24 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
     );
   }
 
-  const core = resolveCoreConfig(userConfig.core);
+  const clientUrl = readUrl('clientUrl', userConfig.clientUrl);
+  const backendUrl = readUrl('backendUrl', userConfig.backendUrl);
+  const passwordResetPageUrl =
+    userConfig.core?.passwordResetPageUrl !== undefined
+      ? readUrl('core.passwordResetPageUrl', userConfig.core.passwordResetPageUrl)
+      : `${clientUrl}/reset-password`;
+  const core: CredConfig = {
+    ...resolveCoreConfig(userConfig.core),
+    passwordResetPageUrl
+  };
   const isProduction = process.env.NODE_ENV === 'production';
 
   return {
     database,
     email,
     jwtSecret: userConfig.jwtSecret,
-    clientUrl: readUrl('clientUrl', userConfig.clientUrl),
-    backendUrl: readUrl('backendUrl', userConfig.backendUrl),
+    clientUrl,
+    backendUrl,
     basePath: readBasePath(userConfig.basePath ?? '/api'),
     oauth: resolveOAuth(userConfig.oauth),
     cookies: resolveCookies(userConfig.cookies, core, isProduction),

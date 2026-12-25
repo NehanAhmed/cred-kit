@@ -21,21 +21,38 @@ describe('rateLimitStoreFactory', () => {
     await request(app).get('/api/auth/csrf-token').expect(200);
   });
 
-  it('creates one distinct store per limiter', () => {
+  it('creates one distinct store per limiter with unique key prefixes', () => {
     const stores: MemoryStore[] = [];
+    const keyPrefixes: string[] = [];
 
     createTestApp({
       rateLimitStoreFactory: (keyPrefix) => {
         expect(typeof keyPrefix).toBe('string');
         expect(keyPrefix.length).toBeGreaterThan(0);
+        keyPrefixes.push(keyPrefix);
         const store = new MemoryStore();
         stores.push(store);
         return store;
       }
     });
 
-    expect(stores).toHaveLength(12);
-    expect(new Set(stores).size).toBe(12);
+    expect(stores).toHaveLength(13);
+    expect(new Set(stores).size).toBe(13);
+    expect(new Set(keyPrefixes).size).toBe(13);
+    expect(keyPrefixes).toEqual(
+      expect.arrayContaining([
+        'auth',
+        'login',
+        'forgot-password',
+        'resend-verification',
+        'reset-password',
+        'logout',
+        'oauth',
+        'profile',
+        'profile-update',
+        'health'
+      ])
+    );
   });
 
   it('exercises the supplied store on a request', async () => {

@@ -27,6 +27,15 @@ export interface CredConfig {
   auditMaxLimit: number;
   /** Default audit-log page size. */
   auditDefaultLimit: number;
+  /** Minimum delay between verification emails for the same account. */
+  verificationResendCooldownMs: number;
+  /** How long an unverified account is retained before it can be reclaimed. */
+  unverifiedAccountTtlMs: number;
+  /**
+   * Absolute URL of the client reset-password page. The reset token is appended
+   * as a URL fragment (`#token=...`), never as a path or query parameter.
+   */
+  passwordResetPageUrl?: string;
 }
 
 export const defaultConfig: CredConfig = {
@@ -39,7 +48,9 @@ export const defaultConfig: CredConfig = {
   verificationTokenTtlMs: 24 * 60 * 60 * 1000, // 24 hours
   resetTokenTtlMs: 60 * 60 * 1000, // 1 hour
   auditMaxLimit: 100,
-  auditDefaultLimit: 20
+  auditDefaultLimit: 20,
+  verificationResendCooldownMs: 60 * 1000, // 1 minute
+  unverifiedAccountTtlMs: 7 * 24 * 60 * 60 * 1000 // 7 days
 };
 
 /** Merges caller overrides over the defaults, field by field. */

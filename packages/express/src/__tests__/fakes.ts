@@ -6,6 +6,7 @@ import {
   type AuditLogInterface,
   type CreateUserInput,
   type EmailAdapter,
+  REQUIRED_ADAPTER_CAPABILITIES,
   type RefreshToken,
   type RefreshTokenDatabaseAdapter,
   type User,
@@ -82,6 +83,9 @@ export const buildUser = (input: Partial<CreateUserInput> = {}, id: string): Use
     verificationToken: input.verificationToken ?? null,
     verificationTokenExpires: input.verificationTokenExpires ?? null,
     verificationTokenLookup: input.verificationTokenLookup ?? null,
+    verificationSentAt: input.verificationSentAt ?? null,
+    unverifiedExpiresAt: input.unverifiedExpiresAt ?? null,
+    tokenVersion: input.tokenVersion ?? 0,
     resetPasswordToken: input.resetPasswordToken ?? null,
     resetPasswordExpires: input.resetPasswordExpires ?? null,
     resetPasswordTokenLookup: input.resetPasswordTokenLookup ?? null,
@@ -97,6 +101,7 @@ export const buildUser = (input: Partial<CreateUserInput> = {}, id: string): Use
 };
 
 export class FakeUserDatabase implements UserDatabaseAdapter {
+  readonly capabilities = REQUIRED_ADAPTER_CAPABILITIES;
   readonly users: User[] = [];
   readonly findOneCalls: Array<Partial<User>> = [];
   readonly deletedCalls: string[] = [];
@@ -179,6 +184,7 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
 export type StoredToken = RefreshToken & { id: string };
 
 export class FakeRefreshTokenDatabase implements RefreshTokenDatabaseAdapter {
+  readonly capabilities = REQUIRED_ADAPTER_CAPABILITIES;
   readonly tokens: StoredToken[] = [];
   createFails = false;
 
@@ -269,7 +275,8 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
 
 export class FakeEmail implements EmailAdapter {
   readonly verifications: Array<{ to: string; rawToken: string }> = [];
-  readonly passwordResets: Array<{ to: string; rawToken: string }> = [];
+  readonly passwordResets: Array<{ to: string; rawToken: string; resetUrl: string }> = [];
+  readonly oauthLinked: Array<{ to: string; provider: string }> = [];
   verificationFails = false;
   passwordResetFails = false;
 
@@ -278,9 +285,14 @@ export class FakeEmail implements EmailAdapter {
     this.verifications.push({ to, rawToken });
   }
 
-  async sendPasswordReset(to: string, rawToken: string): Promise<void> {
+  async sendPasswordReset(to: string, resetUrl: string): Promise<void> {
     if (this.passwordResetFails) throw new Error('SMTP down');
-    this.passwordResets.push({ to, rawToken });
+    const rawToken = decodeURIComponent(new URL(resetUrl).hash.replace(/^#token=/, ''));
+    this.passwordResets.push({ to, rawToken, resetUrl });
+  }
+
+  async sendOAuthAccountLinked(to: string, provider: string): Promise<void> {
+    this.oauthLinked.push({ to, provider });
   }
 }
 

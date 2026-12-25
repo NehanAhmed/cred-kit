@@ -150,9 +150,10 @@ describe('emailService', () => {
       sleep: harness.sleep
     });
 
-    const error = await service.EMAIL.sendPasswordReset('user@example.com', 'raw-token').catch(
-      (caught: unknown) => caught
-    );
+    const error = await service.EMAIL.sendPasswordReset(
+      'user@example.com',
+      'https://app.example.com/reset-password#token=raw-token'
+    ).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('failed to send "Password Reset Link"');

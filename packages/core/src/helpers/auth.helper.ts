@@ -91,7 +91,7 @@ export function assertJwtSecret(secret: unknown): asserts secret is string {
   }
 }
 export const generateAccessToken = (
-  user: { id: string; email: string; username: string },
+  user: { id: string; email: string; username: string; tokenVersion: number },
   secret: string,
   config: Partial<CredConfig> = {}
 ): string => {
@@ -102,7 +102,8 @@ export const generateAccessToken = (
       id: user.id,
       email: user.email,
       username: user.username,
-      tokenType: 'access'
+      tokenType: 'access',
+      tokenVersion: user.tokenVersion
     } satisfies JWTPayload,
     secret,
     {
@@ -125,7 +126,14 @@ export const verifyAccessToken = (token: string, secret: string): JWTPayload => 
   try {
     const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as JWTPayload;
 
-    if (decoded.tokenType !== 'access' || !decoded.id || !decoded.email || !decoded.username) {
+    if (
+      decoded.tokenType !== 'access' ||
+      !decoded.id ||
+      !decoded.email ||
+      !decoded.username ||
+      !Number.isInteger(decoded.tokenVersion) ||
+      decoded.tokenVersion < 0
+    ) {
       throw new AuthError('INVALID_TOKEN', 'Invalid token', 401);
     }
 

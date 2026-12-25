@@ -37,12 +37,20 @@ export function mongooseStorage(options: MongooseStorageOptions): MongooseStorag
     owned = true;
   }
 
+  const UserModel = getUserModel(connection);
+  const RefreshTokenModel = getRefreshModel(connection);
+  const AuditLogModel = getAuditModel(connection);
+
   return {
-    user: createUserAdapter(getUserModel(connection)),
-    refreshToken: createRefreshTokenAdapter(getRefreshModel(connection)),
-    auditLogs: createAuditAdapter(getAuditModel(connection)),
+    user: createUserAdapter(UserModel),
+    refreshToken: createRefreshTokenAdapter(RefreshTokenModel),
+    auditLogs: createAuditAdapter(AuditLogModel),
     ready: async () => {
       await connection.asPromise();
+      // Unique/partial/TTL indexes are part of the adapter's correctness and
+      // security contract (for example unique lookup ids and unverified-account
+      // expiry). Do not report ready before they exist.
+      await Promise.all([UserModel.init(), RefreshTokenModel.init(), AuditLogModel.init()]);
     },
     close: async () => {
       if (owned) await connection.close();
