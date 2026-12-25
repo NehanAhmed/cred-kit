@@ -18,8 +18,13 @@ const TOKEN_BYTES = 32;
  * expected. They are still rate-limited; once a session exists every unsafe
  * route requires the token.
  */
-const CSRF_EXEMPT_PATHS = new Set(['/auth', '/auth/login', '/auth/forgot-password']);
-const CSRF_EXEMPT_PREFIXES = ['/auth/reset-password/'];
+const CSRF_EXEMPT_PATHS = new Set([
+  '/auth',
+  '/auth/login',
+  '/auth/forgot-password',
+  '/auth/resend-verification',
+  '/auth/reset-password'
+]);
 
 const createToken = (): string => crypto.randomBytes(TOKEN_BYTES).toString('base64url');
 
@@ -32,10 +37,7 @@ const normalizePath = (path: string): string => {
 const isCsrfExempt = (path: string): boolean => {
   const normalized = normalizePath(path);
 
-  return (
-    CSRF_EXEMPT_PATHS.has(normalized) ||
-    CSRF_EXEMPT_PREFIXES.some((prefix) => normalized.startsWith(prefix))
-  );
+  return CSRF_EXEMPT_PATHS.has(normalized);
 };
 
 const tokensMatch = (submitted: unknown, expected: unknown): boolean => {

@@ -21,14 +21,17 @@
 ## Welcome and scope
 
 cred-kit is an adapter-based authentication library for Node.js. The repository contains the
-framework-agnostic core, an Express 5 transport adapter, MongoDB storage adapters, and SMTP/Resend
-email adapters. See [README.md](./README.md) for the current package overview.
+framework-agnostic core, an Express 5 transport adapter, MongoDB storage adapters, SMTP/Resend
+email adapters, and a reusable storage-adapter conformance suite. See [README.md](./README.md) for
+the current package overview.
 
-The published packages are pre-1.0 at version `0.1.0`. Public APIs may change between minor
-versions. Contributions are welcome in these areas:
+The published packages are pre-1.0 (`@cred-kit/core` and `@cred-kit/mongo-storage` at `0.2.0`,
+`@cred-kit/smtp` and `@cred-kit/express` at `0.3.0`). Public APIs may change between minor versions.
+The new `@cred-kit/adapter-conformance` package starts at `0.0.0` and will publish `0.1.0` from its
+first changeset. Contributions are welcome in these areas:
 
 - Bug fixes and regression tests.
-- Test coverage, including the missing `@cred-kit/express` suite.
+- Test coverage, including new conformance checks.
 - Documentation and examples.
 - New database, email, or framework adapters.
 
@@ -45,21 +48,22 @@ Workspace members are declared in `pnpm-workspace.yaml` as `apps/*` and `package
 
 | Path                     | Package                   | Published | Purpose                                                                              |
 | ------------------------ | ------------------------- | --------- | ------------------------------------------------------------------------------------ |
-| `packages/core`          | `@cred-kit/core`          | npm       | Authentication services, adapter interfaces, errors, validators, and email templates |
-| `packages/express`       | `@cred-kit/express`       | npm       | Express 5 router that mounts the auth, profile, and audit endpoints                  |
-| `packages/mongo-storage` | `@cred-kit/mongo-storage` | npm       | Mongoose models and user, refresh-token, and audit-log adapters                      |
-| `packages/smtp`          | `@cred-kit/smtp`          | npm       | SMTP (Nodemailer) and Resend email adapters                                          |
-| `packages/shared`        | `@cred-kit/shared`        | private   | Compatibility re-export shim; no package imports it                                  |
-| `packages/config`        | `@cred-kit/config`        | private   | Shared TypeScript configuration files only                                           |
-| `apps/cred-testing`      | `cred-testing`            | private   | Next.js manual API tester                                                            |
-| `apps/demo`              | `demo`                    | private   | Scratch Express host example; it has no build or start script                        |
+| `packages/core`          | `@cred-kit/core`          | npm       | Authentication services, adapter interfaces/contracts, errors, validators, email templates |
+| `packages/express`       | `@cred-kit/express`       | npm       | Express 5 router that mounts the auth, profile, and audit endpoints                        |
+| `packages/mongo-storage` | `@cred-kit/mongo-storage` | npm       | Mongoose models and user, refresh-token, and audit-log adapters                             |
+| `packages/smtp`          | `@cred-kit/smtp`          | npm       | SMTP (Nodemailer) and Resend email adapters                                                 |
+| `packages/adapter-conformance` | `@cred-kit/adapter-conformance` | npm (new) | Reusable conformance checks for custom storage adapters                      |
+| `apps/cred-testing`      | `cred-testing`            | private   | Next.js manual API tester                                                                   |
+| `apps/demo`              | `demo`                    | private   | Scratch Express host example with its own build/start scripts                               |
+| `apps/site`              | `cred-site` (private)     | private   | Private product/documentation site                                                         |
 
 Layering rules as implemented today:
 
 - `@cred-kit/core` imports no adapter library. Its `eslint.config.js` rejects `express`, `mongoose`,
   `nodemailer`, `passport`, `express-rate-limit`, `helmet`, `cors`, and `cookie-parser`.
-- `@cred-kit/mongo-storage` and `@cred-kit/smtp` import core's public API (types, errors, and the
-  email templates). They do not import each other.
+- `@cred-kit/mongo-storage`, `@cred-kit/smtp`, and `@cred-kit/adapter-conformance` import core's
+  public API (types, errors, capabilities, and email templates). They do not import each other,
+  except that `mongo-storage` uses `adapter-conformance` as a test-only dev dependency.
 - `@cred-kit/express` is the composition layer. It imports core and constructs
   `@cred-kit/mongo-storage` and `@cred-kit/smtp` when the host passes `database` and `email`
   options. Its `eslint.config.js` rejects direct imports of `mongoose`, `nodemailer`,
@@ -127,18 +131,20 @@ pnpm --filter @cred-kit/express typecheck
 
 Test runners:
 
-| Workspace member          | Runner                                            | Files | Tests |
-| ------------------------- | ------------------------------------------------- | ----: | ----: |
-| `@cred-kit/core`          | Vitest with in-memory fakes                       |     7 |   138 |
-| `@cred-kit/mongo-storage` | Vitest with `mongodb-memory-server`               |     9 |   187 |
-| `@cred-kit/smtp`          | Vitest                                            |     5 |    77 |
-| `@cred-kit/express`       | Vitest with Supertest and in-memory adapter fakes |     5 |    46 |
+| Workspace member                 | Runner                                            | Files | Tests |
+| -------------------------------- | ------------------------------------------------- | ----: | ----: |
+| `@cred-kit/core`                 | Vitest with in-memory fakes                       |     7 |   173 |
+| `@cred-kit/adapter-conformance`  | Vitest with broken/fake adapters                  |     1 |    10 |
+| `@cred-kit/mongo-storage`        | Vitest with `mongodb-memory-server`               |    10 |   195 |
+| `@cred-kit/smtp`                 | Vitest                                            |     5 |    84 |
+| `@cred-kit/express`              | Vitest with Supertest and in-memory adapter fakes |     5 |    66 |
 
-The counts above are from the verified run described in the pull request checklist.
+That is **528 tests across 28 files**. The counts are from the verified run.
 
-Formatting caveat: `pnpm format:check` now loads `prettier-plugin-tailwindcss` correctly, but it
-still reports 136 pre-existing unformatted files. It is not a clean gate. Format only the files
-you change, with the per-file command above. Do not reformat unrelated files.
+Formatting caveat: `pnpm format:check` is not a clean gate. It currently flags the generated,
+gitignored `apps/cred-testing/next-env.d.ts` and `apps/site/next-env.d.ts`, plus the pre-existing
+`apps/site/src/components/site/section-header.tsx`. Format only the files you change, with the
+per-file command above. Do not reformat unrelated files.
 
 `pnpm dev` starts the demo API and the tester in watch mode. `pnpm start` runs their built start
 scripts, so run `pnpm build` first. The demo is a scratch example; copy `apps/demo/.env.example` to
@@ -171,8 +177,7 @@ packages and runs `pnpm pack --dry-run` for `./packages/*`. The `CI gate` job fa
 
 The repository uses Changesets. Configuration lives in
 [`.changeset/config.json`](./.changeset/config.json): `baseBranch` is `main`, access is `public`,
-and the private packages `cred-testing`, `demo`, `@cred-kit/shared`, and `@cred-kit/config` are
-ignored.
+and the private packages `cred-testing`, `demo`, and `cred-site` are ignored.
 
 Add a changeset when a change affects a published package's behavior, public API, or runtime
 dependencies. Do not add one for documentation, tests, CI, or changes limited to the private
@@ -184,9 +189,9 @@ pnpm changeset
 
 Choose the packages and bump type, then commit the generated file under `.changeset/`. On `0.x`,
 Changesets uses normal semver: patch moves `0.1.0` to `0.1.1`, minor moves it to `0.2.0`, and
-major moves it to `1.0.0`. The repository has no documented bump policy beyond the single existing
-changeset, which is a patch. Recommendation: patch for fixes, minor for new behavior or API
-changes, and major only for a deliberate 1.0 release.
+major moves it to `1.0.0`. Recommendation: patch for fixes, minor for new behavior or API changes,
+and major only for a deliberate 1.0 release. `@cred-kit/adapter-conformance` starts at `0.0.0`, so
+its first minor changeset publishes `0.1.0`.
 
 Contributors do not publish. Releases run from `.github/workflows/release.yml` on a push to
 `main`:
@@ -212,8 +217,11 @@ Publishing uses the `npm-publish` environment and npm trusted publishing (OIDC),
   `mongodb-memory-server`, runs test files serially, and covers indexes, TTLs, and atomic updates.
 - Email adapter changes need tests for the transport behavior. The smtp suite uses injected
   `fetch` and transport fakes.
-- There is no shared adapter contract test suite in this repository. If you add an adapter, mirror
-  the existing adapter tests instead of looking for a reusable contract suite.
+- Adapters must declare `capabilities` (`REQUIRED_ADAPTER_CAPABILITIES`) and pass core's runtime
+  contract assertions. Run `@cred-kit/adapter-conformance` against every custom user and
+  refresh-token adapter; it is the shared contract suite and covers atomic compare-and-set, query
+  operators, duplicate-key translation, and safe deletion. `@cred-kit/mongo-storage` runs it in its
+  own test suite.
 - `@cred-kit/express` has a full Vitest/Supertest suite covering the router, auth guard, rate
   limits, and error mapping. The suite mounts the real router on an Express app with in-memory
   core adapter fakes, so no MongoDB or SMTP connection is required. New behaviour belongs in
@@ -235,11 +243,12 @@ Use the existing implementations as the reference:
 
 Requirements:
 
-- **Atomic operations.** `UserDatabaseAdapter.findOneAndUpdate` and
-  `RefreshTokenDatabaseAdapter.findOneAndUpdate` must be atomic compare-and-set operations. They
-  are used to consume verification and reset tokens and to claim refresh tokens during rotation.
-  Return the updated record, or `null` when nothing matches. A no-match must not throw.
-  `incrementLoginAttempts` must increment atomically and return the new count.
+- **Capabilities and atomic operations.** Declare `capabilities: REQUIRED_ADAPTER_CAPABILITIES`.
+  `UserDatabaseAdapter.findOneAndUpdate` and `RefreshTokenDatabaseAdapter.findOneAndUpdate` must be
+  atomic compare-and-set operations. They are used to consume verification and reset tokens and to
+  claim refresh tokens during rotation. Return the updated record, or `null` when nothing matches.
+  A no-match must not throw. `incrementLoginAttempts` must increment atomically and return the new
+  count. Honor `$gt`, `$gte`, `$lt`, `$lte`, and `$ne` in conditions.
 - **Bounded deletes.** `RefreshTokenDatabaseAdapter.deleteMany` is used with `{ family, user }` and
   `{ user }`. The Mongoose adapter rejects an empty filter so a bug cannot delete every token.
 - **Id mapping.** Core exposes `User.id` as a string. Map your native identifier to a string and
@@ -258,9 +267,10 @@ Requirements:
   a peer when the host must own its copy: the Mongoose adapter peers on `mongoose` (a second copy
   registers duplicate models), the SMTP adapter peers on `nodemailer`. Do not depend on another
   adapter package.
-- **Tests.** There is no shared contract suite. Add Vitest tests that cover the adapter contract,
-  including no-match behavior, atomic updates, and duplicate-key translation. For a database
-  adapter, use `mongodb-memory-server` the way `@cred-kit/mongo-storage` does.
+- **Tests.** Run `@cred-kit/adapter-conformance` against your adapter so the storage contract,
+  including no-match behavior, atomic updates, query operators, duplicate-key translation, and safe
+  deletion, is proven. For a database adapter, use `mongodb-memory-server` the way
+  `@cred-kit/mongo-storage` does.
 - **Naming.** Published packages use the `@cred-kit` scope. Existing names are
   `@cred-kit/mongo-storage` for a database adapter and `@cred-kit/smtp` for an email adapter.
   Follow the same lowercase, hyphenated pattern for a new adapter.
@@ -286,12 +296,10 @@ and CI pick it up.
 ## Documentation changes
 
 - The root [README.md](./README.md) is the current overview and API summary.
-- `API.md` is an older standalone-API reference and does not describe the current adapter-based
-  packages. Treat the README and package READMEs as authoritative.
-- `AGENTS.md` contains repository notes for agents and is partly stale. Confirm behavior in the
-  code and tests.
-- Design notes live in `specs/`. The only design note in this checkout is
-  `specs/01-express-adapter.md`.
+- `API.md` is no longer present in this checkout, and `specs/` contains older design notes
+  (`00-scaffold-project.md`, `01-building-first-part.md`, `02-building-second-part.md`) that predate
+  the adapter-based packages. Treat the README and package READMEs as authoritative.
+- `AGENTS.md` contains repository notes for agents; verify claims in the code and tests.
 - Each published package lists `README.md` in its `files` field, so its package README is included
   in the npm tarball. Update it when you change that package's public behavior.
 - Do not hand-edit `CHANGELOG.md` files. Changesets generates them during the version PR.

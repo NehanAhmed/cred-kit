@@ -51,6 +51,9 @@ describe('getUserModel', () => {
 
     expect(user.provider).toBe('local');
     expect(user.isVerified).toBe(false);
+    expect(user.tokenVersion).toBe(0);
+    expect(user.verificationSentAt).toBeNull();
+    expect(user.unverifiedExpiresAt).toBeNull();
     expect(user.gender).toBeNull();
     expect(user.avatar).toBeNull();
     expect(user.verificationToken).toBeNull();
@@ -273,5 +276,15 @@ describe('getUserModel', () => {
     ).toBe(true);
     expect(hasSchemaIndex(User, { googleId: 1 }, { unique: true, sparse: true })).toBe(true);
     expect(hasSchemaIndex(User, { githubId: 1 }, { unique: true, sparse: true })).toBe(true);
+    expect(
+      hasSchemaIndex(
+        User,
+        { unverifiedExpiresAt: 1 },
+        {
+          expireAfterSeconds: 0,
+          partialFilterExpression: { isVerified: false }
+        }
+      )
+    ).toBe(true);
   });
 });

@@ -1,4 +1,8 @@
-import { DuplicateKeyError, type RefreshToken } from '@cred-kit/core';
+import {
+  DuplicateKeyError,
+  REQUIRED_ADAPTER_CAPABILITIES,
+  type RefreshToken
+} from '@cred-kit/core';
 import mongoose, { type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startTestDatabase, type TestDatabase } from '../__tests__/helpers/mongo.js';
@@ -46,6 +50,10 @@ describe('createRefreshTokenAdapter', () => {
     }
     return String(raw._id);
   };
+
+  it('declares the required storage capabilities', () => {
+    expect(adapter.capabilities).toEqual(REQUIRED_ADAPTER_CAPABILITIES);
+  });
 
   describe('findOne', () => {
     it('returns null when no token matches', async () => {
@@ -142,6 +150,15 @@ describe('createRefreshTokenAdapter', () => {
       expect(raw?.user).toBeInstanceOf(mongoose.Types.ObjectId);
       expect(String(raw?.user)).toBe(userOne);
       expect(created.user).toBe(userOne);
+    });
+
+    it('persists the token version bound to the session', async () => {
+      const created = await adapter.create({ ...tokenInput(), tokenVersion: 2 });
+
+      expect(created.tokenVersion).toBe(2);
+
+      const raw = await RefreshTokenModel.findOne({ token: 'hashed-token' }).lean();
+      expect(raw?.tokenVersion).toBe(2);
     });
 
     it('persists the opaque lookup id used before hash verification', async () => {

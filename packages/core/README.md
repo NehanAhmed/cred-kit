@@ -8,7 +8,7 @@ Registration · email verification · password login · rotating refresh tokens 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
 [![ESM only](https://img.shields.io/badge/modules-ESM%20only-f9a03c)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/package.json)
 [![Tested with Vitest](https://img.shields.io/badge/tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white)](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/vitest.config.ts)
 
@@ -52,13 +52,14 @@ Runtime dependencies are only `bcryptjs`, `jsonwebtoken`, and `zod`.
 
 ## Features
 
-- **Registration and email verification** — bcrypt-hashed passwords, single-use verification tokens, and rollback when the verification email cannot be sent.
-- **Password login** — login by email or username, `isVerified` enforcement, and a 5-attempt / 15-minute account lockout.
-- **Rotating refresh tokens** — opaque `lookupId.secret` tokens, bcrypt-hashed at rest, grouped into families, with atomic single-use rotation and replay detection that revokes the whole family.
-- **Access tokens** — HS256 JWTs with a `tokenType: 'access'` claim, 15-minute default lifetime, and a minimum secret length enforced before signing.
-- **Password reset** — anti-enumeration responses, 1-hour single-use tokens, atomic consumption, and revocation of every refresh token before the password changes.
-- **OAuth account linking** — Google and GitHub profile linking that only trusts provider-verified emails, plus safe account creation with a sanitized unique username.
+- **Registration and email verification** — bcrypt-hashed passwords, single-use verification tokens, resend with a per-account cooldown, and expiration/reclaim of unverified accounts. A failed initial send keeps the pending user so it can be retried through resend.
+- **Password login** — login by email or username, password compared before revealing account state (with a dummy hash for unknown, locked, or expired-unverified accounts), generic `Invalid Credentials`, and a 5-attempt / 15-minute account lockout.
+- **Rotating refresh tokens** — opaque `lookupId.secret` tokens, bcrypt-hashed at rest, grouped into families, bound to `tokenVersion`, with atomic single-use rotation and replay detection that revokes the whole family.
+- **Access tokens and session revocation** — HS256 JWTs with `tokenType: 'access'` and `tokenVersion` claims; password reset/change and explicit OAuth linking advance `tokenVersion`, revoking access and refresh tokens.
+- **Password reset** — one canonical anti-enumeration response, 1-hour single-use tokens, direct client links with the token in the URL fragment, atomic consumption, and revocation of every refresh token before the password changes.
+- **Explicit OAuth account linking** — Google and GitHub identities are linked only by an authenticated user through `linkOAuthAccount`; no implicit email linking, local `provider` preserved, and the owner is notified. New OAuth accounts require a provider-verified, non-synthetic email.
 - **Profile management** — read, partial update, password change, and account deletion, with password and token material always stripped from returned users.
+- **Storage adapter contract** — adapters declare required `capabilities` and core validates their shape at entry; `@cred-kit/adapter-conformance` provides executable semantics checks.
 - **Audit logging** — structured events for every auth action, written fire-and-forget so an audit-store outage can never fail an auth operation.
 - **Opt-in validation** — Zod 4 schemas exported for your HTTP layer; the services themselves deliberately do not validate.
 - **Fully injectable** — every dependency arrives as an argument, so the entire package is testable with in-memory fakes.
@@ -111,9 +112,10 @@ Core owns the *rules*; your application owns the *edges*.
 ┌─────────────────────────────────────────────┐
 │ @cred-kit/core                                  │
 │                                             │
-│ register        verifyEmail    login        │
-│ logout          refresh        forgot/reset │
-│ findOrCreateOAuthUser          oauthCallback│
+│ register        verifyEmail    resend      │
+│ login           logout         refresh     │
+│ forgot/reset    findOrCreateOAuthUser       │
+│ linkOAuthAccount               oauthCallback│
 │ get/updateProfile  updatePassword           │
 │ deleteAccount      getAuditLogs             │
 └───────┬──────────────────────┬──────────────┘
@@ -223,7 +225,6 @@ app.post('/auth/logout', async (req, res, next) => {
     await logout(
       {
         rawToken: req.cookies?.refreshToken ?? '',
-        userId: req.user?.id,
         ip: req.ip,
         userAgent: req.get('user-agent') ?? undefined,
       },
@@ -261,7 +262,7 @@ app.use((error, _req, res, _next) => {
 ## Design principles
 
 1. **Dependencies are explicit.** Every service receives `deps`; nothing is imported from a global container or configured at module load time.
-2. **Storage stays behind the adapter boundary.** Core never inspects driver error codes. Adapters translate native uniqueness violations into `DuplicateKeyError`.
+2. **Storage stays behind the adapter boundary.** Core never inspects driver error codes. Adapters declare their `capabilities` and translate native uniqueness violations into `DuplicateKeyError`.
 3. **The host owns policy and transport.** Cookies, CSRF, OAuth state, rate limiting, and request validation belong to your application.
 4. **Token consumption is atomic.** Single-use guarantees depend on `findOneAndUpdate` being an atomic compare-and-set in your storage.
 5. **Audit failures are isolated.** Audit writes are fire-and-forget and are swallowed on failure; they never change the result of the operation being audited.
@@ -288,6 +289,9 @@ defaultConfig;
 //   resetTokenTtlMs: 3600000,
 //   auditMaxLimit: 100,
 //   auditDefaultLimit: 20,
+//   verificationResendCooldownMs: 60000,
+//   unverifiedAccountTtlMs: 604800000,
+//   passwordResetPageUrl: undefined,
 // }
 
 const config = resolveConfig({ lockoutThreshold: 8 });
@@ -305,6 +309,9 @@ const config = resolveConfig({ lockoutThreshold: 8 });
 | `resetTokenTtlMs` | `3600000` | Password-reset token lifetime (1 hour). |
 | `auditMaxLimit` | `100` | Maximum accepted audit-log page size. |
 | `auditDefaultLimit` | `20` | Default audit-log page size. |
+| `verificationResendCooldownMs` | `60000` | Minimum delay between verification emails for the same account (1 minute). |
+| `unverifiedAccountTtlMs` | `604800000` | How long an unverified account is retained before it becomes reclaimable (7 days). |
+| `passwordResetPageUrl` | `undefined` | Absolute client reset-page URL; required by `forgotPassword` (for example `https://app.example.com/reset-password`). Tokens are appended as `#token=...`. |
 
 Config parameter positions vary by service — see the exact signatures in the [API reference](#api-reference).
 
@@ -314,10 +321,24 @@ Config parameter positions vary by service — see the exact signatures in the [
 
 Import the interfaces and error type from the package root. A complete reference implementation of all four adapters lives in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/src/__tests__/fakes.ts).
 
+Every user and refresh-token storage adapter must declare the required capability descriptor:
+
+```ts
+const capabilities = {
+  contractVersion: 1,
+  atomicCompareAndSet: true,
+  uniqueConstraints: true,
+  queryOperators: true,
+} as const;
+```
+
+Core exports `REQUIRED_ADAPTER_CAPABILITIES`, `assertUserAdapterContract`, and `assertRefreshTokenAdapterContract`. Service calls assert the declared capabilities and required methods before doing work, so a malformed adapter fails fast. The declarations are promises; [`@cred-kit/adapter-conformance`](../adapter-conformance) supplies executable checks that prove the semantics against your backend.
+
 ### `UserDatabaseAdapter`
 
 ```ts
 interface UserDatabaseAdapter {
+  readonly capabilities: AdapterCapabilities;
   findOne(filter: Partial<User>): Promise<User | null>;
   create(user: CreateUserInput): Promise<User>;
   delete(id: string): Promise<void>;
@@ -336,17 +357,19 @@ interface UserDatabaseAdapter {
 
 Contract requirements:
 
-- **`findOneAndUpdate` must be atomic.** It is the compare-and-set used to consume verification and reset tokens and to claim refresh tokens. It must return the updated user or `null` when nothing matches, and a no-match **must not throw**.
+- **Declare `capabilities`.** `contractVersion: 1`, `atomicCompareAndSet: true`, `uniqueConstraints: true`, and `queryOperators: true` are required.
+- **`findOneAndUpdate` must be atomic.** It is the compare-and-set used to consume verification and reset tokens, reclaim expired unverified accounts, advance `tokenVersion`, and arm lockouts. It must return the updated user or `null` when nothing matches, and a no-match **must not throw**.
 - **`UserQuery` supports comparison operators.** `$gt`, `$gte`, `$lt`, `$lte`, and `$ne` are valid on any `User` field, for example `{ verificationTokenExpires: { $gt: new Date() } }`.
 - **`findOneByTwoConditions` is an OR lookup.** Login passes `{ username }` and `{ email }` and expects the first user matching *either* filter. Undefined filter values must be ignored rather than matched.
 - **`incrementLoginAttempts` returns the new attempt count.**
-- **Uniqueness violations must be translated.** Catch your driver's native duplicate-key error (e.g. MongoDB `11000`) and throw `DuplicateKeyError` (optionally with the field name). Never let driver-specific errors escape into core.
-- **`create` must return the stored user.** `register` uses the returned `id` for audit and rollback.
+- **Uniqueness violations must be translated.** Catch your driver's native duplicate-key error (e.g. MongoDB `11000`) on `create`, `update`, and `findOneAndUpdate` and throw `DuplicateKeyError` (optionally with the field name). Never let driver-specific errors escape into core.
+- **`create` must return the stored user.** `register` uses the returned `id` for audit and resend handling.
 
 ### `RefreshTokenDatabaseAdapter`
 
 ```ts
 interface RefreshTokenDatabaseAdapter {
+  readonly capabilities: AdapterCapabilities;
   findOne(filter: Partial<RefreshToken>): Promise<RefreshToken | null>;
   create(token: RefreshToken): Promise<RefreshToken>;
   delete(token: string): Promise<void>;
@@ -361,22 +384,29 @@ interface RefreshTokenDatabaseAdapter {
 
 Contract requirements:
 
-- **`findOneAndUpdate` must be atomic.** Rotation claims a token with `{ lookupId, consumed: false } → { consumed: true }`; only one concurrent caller may win.
-- **`findOne` is used with `{ lookupId }`.**
-- **`deleteMany` is used with `{ family, user }` and `{ user }`.** It revokes every token for a user (`resetPassword`, `updatePassword`, `deleteAccount`) and revokes a whole family (`refresh` replay detection).
+- **Declare the same required `capabilities` descriptor.**
+- **`findOneAndUpdate` must be atomic.** Rotation claims a token with `{ lookupId, consumed: false } → { consumed: true }`; only one concurrent caller may win. A no-match must return `null`, not throw.
+- **`findOne` is used with `{ lookupId }`.** Enforce a unique constraint on `lookupId` (partial where legacy records lack one) and on `token`.
+- **`deleteMany` is used with `{ family, user }` and `{ user }`.** It revokes a whole family (`logout`, refresh replay detection) and every token for a user (`resetPassword`, `updatePassword`, `deleteAccount`, `linkOAuthAccount`). It must reject an empty filter rather than deleting all tokens.
+- **Uniqueness violations on `create`/`update`/`findOneAndUpdate` must become `DuplicateKeyError`.**
 - **`delete` receives the stored token hash**, not the raw token. This is the value held in the record's `token` field.
-- Records need an `id` if you implement the adapter's `update(id, …)` method; core's `RefreshToken` type describes the domain fields (`lookupId`, `token`, `user`, `family`, `expiresAt`, `consumed`).
+- Records include `tokenVersion`, matching the user's `tokenVersion` when issued; refresh rejects missing, non-integer, or mismatched versions and revokes the family.
+- Records need an `id` if you implement the adapter's `update(id, …)` method; core's `RefreshToken` type describes the domain fields (`lookupId`, `token`, `user`, `family`, `expiresAt`, `consumed`, `tokenVersion`).
 
 ### `EmailAdapter`
 
 ```ts
 interface EmailAdapter {
   sendEmailVerification(email: string, rawToken: string): Promise<void>;
-  sendPasswordReset(email: string, rawToken: string): Promise<void>;
+  sendPasswordReset(email: string, resetUrl: string): Promise<void>;
+  sendOAuthAccountLinked?(
+    email: string,
+    provider: 'google' | 'github',
+  ): Promise<void>;
 }
 ```
 
-The adapter receives the **raw** token. It is your job to build the link (for example `${CLIENT_URL}/verify-email/${rawToken}`) and send the message. Core exports minimal HTML bodies in [email templates](#email-templates) if you want consistent markup.
+`sendEmailVerification` receives the **raw** verification token and builds the verification link. `sendPasswordReset` receives the already-built absolute reset URL from core, including the token in `#token=...`; preserve the fragment and do not move the token into a path or query string. `sendOAuthAccountLinked` is optional and sends a security notification after an explicit provider link; failures are swallowed so notification delivery cannot undo a completed link. Core exports minimal HTML bodies in [email templates](#email-templates) if you want consistent markup.
 
 ### `AuditDatabaseAdapter` (optional)
 
@@ -443,13 +473,13 @@ register(
 What happens:
 
 1. The email is trimmed and lowercased.
-2. Username and email lookups run in parallel; if either exists, the call throws `USER_EXISTS` and audits the failure.
-3. The password is hashed with `passwordHashRounds`.
-4. A verification token is generated: a public 16-byte lookup id, a 32-byte secret, and a bcrypt hash of the secret. The raw token is `lookupId.secret`.
-5. The user is created with the token hash, lookup id, and a `verificationTokenExpires` deadline (`verificationTokenTtlMs`, 24 hours by default).
+2. Username and email lookups run in parallel. An existing verified account, or an active unverified account, throws `USER_EXISTS` and audits the failure.
+3. If the only existing record is an unverified account whose `unverifiedExpiresAt` has passed, it is reclaimed in one atomic `findOneAndUpdate` (matching the id, username, email, `isVerified: false`, and expiry), replacing its credentials and verification state and resetting `tokenVersion` to `0`. A lost reclaim race returns `USER_EXISTS`.
+4. The password is hashed with `passwordHashRounds`. A verification token is generated: a public 16-byte lookup id, a 32-byte secret, and a bcrypt hash of the secret. The raw token is `lookupId.secret`.
+5. The user is created with the token hash, lookup id, `verificationTokenExpires` (`verificationTokenTtlMs`, 24 hours by default), `verificationSentAt: now`, and `unverifiedExpiresAt` (`unverifiedAccountTtlMs`, 7 days by default).
 6. The raw token is passed to `email.sendEmailVerification`.
-7. If the email fails, core deletes the just-created user and throws `EMAIL_SEND_FAILED`. If that compensating delete also fails, `USER_DELETION_FAILED` is thrown instead.
-8. Successful registration and the documented duplicate/exists/email failures are audited, including concurrent uniqueness races reported as `DuplicateKeyError`.
+7. If the email fails, the pending user is kept, `verificationSentAt` is cleared so a resend is immediately allowed, a failure is audited, and `EMAIL_SEND_FAILED` is thrown. The account remains recoverable through `resendVerification` or expires for reclaim.
+8. Successful registrations and duplicate failures — including concurrent uniqueness races translated to `DuplicateKeyError` — are audited.
 
 Returns nothing. The user must verify their email before password login succeeds.
 
@@ -466,7 +496,26 @@ verifyEmail(
 ): Promise<{ isVerified: true }>
 ```
 
-The token's lookup id finds the user; the secret is checked against the stored bcrypt hash and the expiry deadline. Consumption and `isVerified: true` are applied in one conditional atomic update that also clears all verification-token fields. Unknown, malformed, expired, and already-used tokens all throw `INVALID_TOKEN` (400).
+The token's lookup id finds the user; the secret is checked against the stored bcrypt hash and the expiry deadline. Consumption and `isVerified: true` are applied in one conditional atomic update that also clears all verification-token fields, `verificationSentAt`, and `unverifiedExpiresAt`. Unknown, malformed, expired, and already-used tokens all throw `INVALID_TOKEN` (400).
+
+#### `resendVerification`
+
+```ts
+resendVerification(
+  input: { email: string },
+  deps: {
+    userDatabase: UserDatabaseAdapter;
+    email: EmailAdapter;
+    auditDatabase?: AuditDatabaseAdapter;
+  },
+  context?: { ip?: string; userAgent?: string },
+  config?: Partial<CredConfig>,
+): Promise<void>
+```
+
+This service is a silent no-op for unknown, verified, non-local, expired-unverified, and cooldown-limited accounts. Otherwise it generates a fresh verification token and atomically rotates it with a compare-and-set on `{ id, isVerified: false, verificationSentAt: previousValue }`, setting `verificationSentAt: now`, extending `unverifiedExpiresAt`, and replacing the token and expiry. Losing a concurrent resend race is also a silent no-op.
+
+If the email send fails, the rotated token remains and the failure is audited, but the error is swallowed so resend cannot be used to probe account state. Callers should respond with a generic message regardless of outcome.
 
 #### `login`
 
@@ -502,14 +551,13 @@ login(
 
 Checks run in this order:
 
-1. Account lock (`lockoutUntil` in the future) → `ACCOUNT_LOCKED`.
-2. Provider must be `local` → otherwise `INVALID_LOGIN_METHOD`.
-3. Email must be verified → otherwise `EMAIL_NOT_VERIFIED`.
-4. bcrypt password comparison.
+1. Load the candidate by username or email. Determine whether the lock is active or an unverified account has passed `unverifiedExpiresAt`.
+2. Compare the supplied password against the stored hash, or against a cached dummy bcrypt hash when the user is missing, locked, or expired-unverified. This keeps the bcrypt cost path consistent and avoids treating account state as a password oracle.
+3. Unknown, locked, and expired-unverified accounts all throw `INVALID_CREDENTIALS` (401) at this point.
+4. A wrong password increments `loginAttempts`; at `lockoutThreshold` the account is locked for `lockoutDurationMs`. Core only arms the lock when it is inactive, so repeated failures cannot extend an existing lock indefinitely. The error is `INVALID_CREDENTIALS` (401).
+5. After a valid password, a non-local provider throws `INVALID_LOGIN_METHOD` (400), and an unverified account throws `EMAIL_NOT_VERIFIED` (401).
 
-An unknown user or a wrong password both produce `INVALID_CREDENTIALS` (401). A wrong password increments `loginAttempts`; at `lockoutThreshold` the account is locked for `lockoutDurationMs`. Core only arms the lock when it is inactive, so repeated failures cannot extend an existing lock indefinitely.
-
-On success, core clears `loginAttempts` and `lockoutUntil`, records `lastLogin` and `lastIp`, signs a 15-minute HS256 access token with `{ id, email, username, tokenType: 'access' }`, creates a fresh refresh-token family, and returns the tokens plus the user projection above. No password, verification token, reset token, lockout counter, or `isVerified` field is included in that projection.
+On success, core clears `loginAttempts` and `lockoutUntil`, records `lastLogin` and `lastIp`, signs a 15-minute HS256 access token with `{ id, email, username, tokenType: 'access', tokenVersion }`, creates a fresh refresh-token family carrying the user's `tokenVersion`, and returns the tokens plus the user projection above. No password, verification token, reset token, lockout counter, `tokenVersion`, or `isVerified` field is included in that projection.
 
 #### `logout`
 
@@ -517,7 +565,6 @@ On success, core clears `loginAttempts` and `lockoutUntil`, records `lastLogin` 
 logout(
   context: {
     rawToken: string;
-    userId?: string;
     ip?: string;
     userAgent?: string;
   },
@@ -528,7 +575,7 @@ logout(
 ): Promise<void>
 ```
 
-Logout is idempotent. When a token is present, core parses its lookup id, loads the record, verifies the bcrypt hash, and deletes **only that record**. A missing, malformed, or unknown token is a silent no-op. The event is audited as a successful logout either way. Other sessions are untouched.
+Logout is idempotent and requires only the refresh token — it does not need an access token or `userId`. When a token is present, core parses its lookup id, loads the record, verifies the bcrypt hash, and deletes the whole `{ family, user }` set so a concurrent rotation cannot leave a live successor. A missing, malformed, or unknown token is a silent no-op. The event is audited as a successful logout either way; unknown tokens are audited with a null user.
 
 #### `refresh`
 
@@ -555,9 +602,10 @@ Rotation algorithm:
 3. The record is atomically claimed with `{ lookupId, consumed: false } → { consumed: true }`.
 4. If the claim misses but the record now exists, the token was replayed: **delete the entire `{ family, user }` set** and throw `REFRESH_TOKEN_REUSE_DETECTED` (401). If the record no longer exists, throw `REFRESH_TOKEN_NOT_FOUND` (401).
 5. An expired token throws `REFRESH_TOKEN_EXPIRED` (401). Note that the claim happens before this check, so an expired token is consumed by the attempt.
-6. The owning user is loaded; if missing, `UNEXPECTED_ERROR_OCCURRED` (500) is thrown.
-7. A successor is created in the **same family** with a fresh 7-day lifetime, and a new access token is signed.
-8. The predecessor is re-read. If a concurrent replay revoked the family between issuing the successor and this check, the successor is deleted and `REFRESH_TOKEN_REUSE_DETECTED` is thrown.
+6. The owning user is loaded; if missing, the family is deleted best-effort and `UNEXPECTED_ERROR_OCCURRED` (500) is thrown.
+7. The claimed record's `tokenVersion` must be an integer equal to the user's `tokenVersion`. A missing, non-integer, or mismatched version deletes the family best-effort and throws `REFRESH_TOKEN_NOT_FOUND` (401).
+8. A successor is created in the **same family** with a fresh 7-day lifetime and the user's `tokenVersion`, and a new access token is signed with that version.
+9. The predecessor is re-read. If a concurrent replay revoked the family between issuing the successor and this check, the successor is deleted and `REFRESH_TOKEN_REUSE_DETECTED` is thrown.
 
 Returns only the new token pair.
 
@@ -581,21 +629,17 @@ This endpoint is intentionally non-enumerating:
 - A blank email returns immediately.
 - An unknown email returns the same generic message after a failure audit.
 - A non-local (OAuth) account also returns the generic message after a failure audit.
-- A local account gets a new reset token (bcrypt-hashed secret, lookup id, 1-hour expiry), the raw token is emailed, and the success is audited.
+- A local account gets a new reset token (bcrypt-hashed secret, lookup id, 1-hour expiry), core builds the reset URL from `passwordResetPageUrl` with `#token=...`, the raw URL is passed to `email.sendPasswordReset(user.email, resetUrl)`, and success is audited.
 
-If the email send fails, the stored reset token, expiry, and lookup id are cleared before `EMAIL_SEND_FAILED` is thrown, so a stale link never remains valid.
+`passwordResetPageUrl` must be configured (it has no default in core) and must be an absolute `http`/`https` URL. URL validation runs before the account is mutated. If sending the email fails, the stored reset token, expiry, and lookup id are cleared and `EMAIL_SEND_FAILED` is thrown, so a stale link never remains valid.
 
-The returned strings are:
+Every branch returns the same string (no trailing period):
 
 ```ts
-// Unknown email, blank email, or social account:
 'If an account exists, a password reset link has been sent'
-
-// Successful local account:
-'If an account exists, a password reset link has been sent.'
 ```
 
-The only difference is the trailing period. Treat the response as opaque and do not compare or forward it in a way that leaks which branch ran.
+The reset token is never part of an API URL path or query string; it lives only in the client-side fragment.
 
 #### `resetPassword`
 
@@ -616,9 +660,9 @@ The token is validated by lookup id, expiry, and bcrypt comparison. Core then:
 
 1. Hashes `newPassword` with `passwordHashRounds`.
 2. Revokes **all** refresh tokens for the user.
-3. Atomically consumes the reset token and replaces the password in one conditional update that also clears `loginAttempts` and `lockoutUntil`.
+3. Atomically consumes the reset token, replaces the password, clears `loginAttempts` and `lockoutUntil`, and advances `tokenVersion` by one in one conditional update keyed on the original token version. Existing access tokens become invalid immediately.
 
-Revocation happens before the password write so a failure leaves the old password and the reset token intact, allowing the same link to be retried. Because revocation is not rolled back if the later update fails, a retry simply revokes again.
+Revocation happens before the password write so a failure leaves the old password and the reset token intact, allowing the same link to be retried. Because revocation is not rolled back if the later update fails, a retry simply revokes again. If the conditional update misses because the token/version changed concurrently, core throws `INVALID_TOKEN` (400).
 
 Returns `{ message: 'Password Updated.' }`. Password strength is **not** checked here — validate with `passwordResetSchema` or your own rules first.
 
@@ -646,13 +690,39 @@ findOrCreateOAuthUser(
 
 Resolution order:
 
-1. **Existing provider identity** — a user whose `googleId` or `githubId` equals `profileId` is returned unchanged.
-2. **Verified email link** — only when `isEmailVerified` is `true` and an email is present. The normalized email is matched; the provider id is attached, the avatar is filled in only if the account has none, and a successful `oauth_login` audit is written **only when a local account is converted** to the provider. If the existing account already belongs to another provider, its `provider` field is preserved.
-3. **New account** — a sanitized username is derived from `displayName` or the email local-part: lowercase, alphanumerics only, max 25 characters, a random `_<6 hex>` suffix when taken, or `user_<8 hex>` when nothing remains. The account is created with `isVerified: true`, the provider id, the avatar, and a random 32-byte bcrypt password that no one knows, so password login is impossible.
+1. **Existing provider identity** — a user whose `googleId` or `githubId` equals `profileId` is returned unchanged. If that legacy account has a synthetic `@google.oauth` / `@github.oauth` address, core audits a failure and throws `OAUTH_FAILED` (401); the account must be re-linked with a verified address.
+2. **Verified, non-synthetic email required for anything new.** If `isEmailVerified` is not `true`, or the normalized email is missing/blank/synthetic, core audits and throws `EMAIL_NOT_VERIFIED` (400). It never invents a placeholder email address.
+3. **No implicit email linking.** If the verified email belongs to an existing account, core audits the failure and throws `OAUTH_ACCOUNT_EXISTS` (409). The user must sign in to the existing account and use the explicit linking flow; this prevents provider-email collisions from taking over local accounts.
+4. **New account** — a sanitized username is derived from `displayName` or the email local-part: lowercase, alphanumerics only, max 25 characters, a random `_<6 hex>` suffix when taken, or `user_<8 hex>` when nothing remains. The account is created with `isVerified: true`, the provider id, the avatar, and a random 32-byte bcrypt password that no one knows, so password login is impossible. A uniqueness race translates `DuplicateKeyError` to `OAUTH_ACCOUNT_EXISTS` (409).
 
-If `isEmailVerified` is `false`, email-based linking is skipped. If the provider's email collides with an existing account during creation, the adapter's `DuplicateKeyError` surfaces as `DUPLICATE_KEY` (400). This prevents account takeover through unverified addresses.
+#### `linkOAuthAccount`
 
-> **Linking changes the account's login method.** When a **local** account is linked through OAuth, its `provider` field is set to `google` or `github`. From then on, password login and `updatePassword` are rejected with `INVALID_LOGIN_METHOD` / `SOCIAL_LOGIN_ACCOUNT`. Decide whether that is the behavior you want before linking by verified email.
+```ts
+linkOAuthAccount(
+  input: {
+    userId: string;
+    provider: 'google' | 'github';
+    profileId: string;
+  },
+  deps: {
+    userDatabase: UserDatabaseAdapter;
+    refreshTokenDatabase?: RefreshTokenDatabaseAdapter;
+    email?: EmailAdapter;
+    auditDatabase?: AuditDatabaseAdapter;
+  },
+  context?: { ip?: string; userAgent?: string },
+): Promise<User>
+```
+
+Explicitly links a provider identity to an already-authenticated user. It never changes the account's primary `provider`, so a local account stays password-capable after linking.
+
+- Missing user → `USER_NOT_FOUND` (404).
+- The same provider id already linked to that user is a no-op that returns the user.
+- A different provider id already on the user, or a provider id already owned by another account → `OAUTH_LINK_INVALID` (409). A `DuplicateKeyError` race also maps to `OAUTH_LINK_INVALID`.
+- The link write is a compare-and-set on `{ id, tokenVersion }` that sets the provider id and increments `tokenVersion`. Losing the race throws `SESSION_CHANGED` (401).
+- When a refresh-token adapter is supplied, all of the user's refresh tokens are deleted best-effort. Existing access tokens are invalidated by the version bump.
+- If the email adapter implements `sendOAuthAccountLinked`, a notification is sent; delivery failures are swallowed.
+- Success audits `oauth_login` with the provider and a reason noting the explicit link.
 
 #### `oauthCallback`
 
@@ -666,6 +736,7 @@ oauthCallback(
       provider?: 'local' | 'google' | 'github';
     } | null;
     provider: 'google' | 'github';
+    profileId: string;
   },
   deps: {
     userDatabase: UserDatabaseAdapter;
@@ -686,14 +757,15 @@ oauthCallback(
 }>
 ```
 
-Call this after your OAuth strategy has authenticated the provider response and produced a user record. It validates that `id`, `email`, and `username` are present, updates `lastLogin` / `lastIp`, signs an access token, creates a fresh refresh-token family, and audits `oauth_login` using the **current request's** `provider`. The returned `user.provider` is the account's stored provider, which may differ if an account is linked to more than one provider.
+Call this after your OAuth strategy has authenticated the provider response. It requires `user.id`, the callback's `provider`, and the provider subject `profileId`; it reloads the stored user rather than trusting the supplied fields. The stored account must have that provider id linked, be verified, and not have a synthetic email address, otherwise it throws `OAUTH_INVALID_USER` (401). On success it updates `lastLogin` / `lastIp`, signs an access token carrying the user's `tokenVersion`, creates a fresh refresh-token family with that version, and audits `oauth_login` using the **current request's** `provider`. The returned `user.provider` is the account's stored provider, which may differ if an account is linked to more than one provider.
 
 Failures:
 
-- Missing user → `OAUTH_FAILED` (401).
-- Missing required user fields → `OAUTH_INVALID_USER` (401).
-- Account no longer exists, or the metadata update throws → `OAUTH_FAILED` (401).
-- The refresh-token adapter fails to persist the new token → `REFRESH_TOKEN_CREATION_FAILED` (500).
+- Missing user id → `OAUTH_FAILED` (401).
+- Stored account no longer exists → `OAUTH_FAILED` (401).
+- Provider id not linked, account unverified, or synthetic email → `OAUTH_INVALID_USER` (401).
+- Metadata update failure or empty update result → `OAUTH_FAILED` (401).
+- Refresh-token adapter fails to persist the new token → `REFRESH_TOKEN_CREATION_FAILED` (500).
 
 OAuth `state`, PKCE, callback URLs, and redirect handling are **not** part of core; they belong to your strategy and HTTP layer.
 
@@ -752,8 +824,9 @@ Requirements and effects:
 - The account must exist (`USER_NOT_FOUND`, 404).
 - The account must be `local` (`SOCIAL_LOGIN_ACCOUNT`, 400).
 - `currentPassword` must match (`INVALID_CURRENT_PASSWORD`, 400).
-- All refresh tokens are revoked **before** the password is replaced; if revocation fails, the password is unchanged and the caller can retry.
-- The new password is hashed with `passwordHashRounds`; `loginAttempts` and `lockoutUntil` are reset.
+- The new password is hashed with `passwordHashRounds`, then a single atomic compare-and-set on `{ id, tokenVersion }` replaces the password, advances `tokenVersion`, and resets `loginAttempts`/`lockoutUntil`.
+- If the compare-and-set misses because the session changed concurrently, core throws `SESSION_CHANGED` (401); the old password remains intact.
+- After the version bump, all refresh tokens for the user are deleted best-effort. Access tokens are invalidated by the version mismatch.
 - The updated public profile is returned.
 
 Password strength is not validated here.
@@ -771,7 +844,7 @@ deleteAccount(
 ): Promise<void>
 ```
 
-Loads the user (`USER_NOT_FOUND`, 404), revokes every refresh token for the user, deletes the user, then audits `account_deletion`. If the deletion throws, no success audit is written. If the user is already gone, nothing is audited.
+Loads the user (`USER_NOT_FOUND`, 404), deletes the user, then deletes every refresh token for the user best-effort, and audits `account_deletion`. Deleting the user first immediately invalidates access and refresh tokens because guards and refresh load the user; token cleanup failure cannot resurrect the account. If the deletion throws, no success audit is written. If the user is already gone, nothing is audited.
 
 ### Audit services
 
@@ -830,8 +903,10 @@ Token and JWT utilities are exported for middleware and custom flows:
 |---|---|
 | `generateToken(secretBytes = 32, config?)` | Returns `{ rawToken, hashedToken, lookupId }`. `lookupId` is 16 random bytes as 32 hex characters; `rawToken` is `${lookupId}.${secret}`; `hashedToken` is bcrypt(secret). Only the secret is hashed, because the full raw token can exceed bcrypt's 72-byte input limit. |
 | `generateRefreshTokenData(config?)` | Adds a UUID `family` and a `refreshTokenTtlMs` deadline (7 days by default). |
-| `generateAccessToken(user, secret, config?)` | Asserts the secret is a string of at least 32 characters, then signs `{ id, email, username, tokenType: 'access' }` with HS256 and `accessTokenExpiry`. |
-| `verifyAccessToken(token, secret)` | Verifies HS256 and the `tokenType`, and requires `id`, `email`, and `username`. Missing, malformed, expired, wrong-secret, and refresh-type tokens all throw `AuthError('INVALID_TOKEN', '…', 401)`. |
+| `generateAccessToken(user, secret, config?)` | Asserts the secret is a string of at least 32 characters, then signs `{ id, email, username, tokenType: 'access', tokenVersion }` with HS256 and `accessTokenExpiry`. `user.tokenVersion` is required. |
+| `verifyAccessToken(token, secret)` | Verifies HS256 and the `tokenType`, and requires `id`, `email`, `username`, and a non-negative integer `tokenVersion`. Missing, malformed, expired, wrong-secret, and refresh-type tokens all throw `AuthError('INVALID_TOKEN', '…', 401)`. It cannot check revocation by itself; guards must compare `tokenVersion` with the stored user. |
+| `assertUserAdapterContract(adapter)` / `assertRefreshTokenAdapterContract(adapter)` | Runtime assertions for the required `capabilities` descriptor and adapter methods. Called by core services before work. |
+| `REQUIRED_ADAPTER_CAPABILITIES` | Frozen descriptor `{ contractVersion: 1, atomicCompareAndSet: true, uniqueConstraints: true, queryOperators: true }`. |
 | `hashToken(token, config?)` / `verifyToken(token, hash)` | bcrypt hash/compare for token secrets using `tokenHashRounds`. |
 | `verifyRawToken(rawToken, hashedToken)` | Splits `lookupId.secret` and compares the secret. Returns `false` for malformed input instead of throwing. |
 | `parseToken(rawToken)` | Returns `{ lookupId, secret }` or `null`. |
@@ -844,11 +919,12 @@ Token and JWT utilities are exported for middleware and custom flows:
 
 ### Email templates
 
-Two minimal HTML fragments are exported for adapter authors:
+Three minimal HTML fragments are exported for adapter authors:
 
 ```ts
 emailVerification(verificationLink: string): string
 passwordReset(resetLink: string, expiresAt: string): string
+oauthAccountLinked(provider: string): string
 ```
 
 They return snippets, not complete HTML documents. Wrap them in your own email layout.
@@ -862,7 +938,8 @@ Zod 4 schemas are exported for the HTTP layer. They are optional and are **not**
 | `registerSchema` | `username`: 3–30 chars; `email`: valid email; `password`: min 8 chars, at least one uppercase letter and one digit; `bio?`: 3–200 chars; `phoneNumber?`: 10–15 digits; `gender?`: `male \| female \| other`. Unknown keys are stripped. |
 | `loginSchema` | `password`: min 1 char; `email?`: valid email; `username?`: string; refined so at least one of `email` or `username` is required. |
 | `passwordForgotSchema` | `email`: valid email, required. |
-| `passwordResetSchema` | `{ password }`: same password rules as registration. The service expects `{ token, newPassword }`, so rename the validated field in your handler. |
+| `passwordResetSchema` | `{ token, password }`: `token` is a non-empty string; `password` uses the same rules as registration. The core service input names the password field `newPassword`, so map it in your handler. |
+| `resendVerificationSchema` | `email`: valid email, required. |
 | `passwordChangeSchema` | `currentPassword`: min 1 char; `newPassword`: same password rules. |
 | `profileSchema` | All fields optional: `username` 3–30; `bio` 3–200; `phoneNumber` 10–15 digits; `gender` enum. An empty object is valid. |
 
@@ -892,30 +969,32 @@ class AuthError extends Error {
 
 | Code | Status | Thrown by |
 |---|---:|---|
-| `USER_EXISTS` | 400 | `register` (pre-check or `DuplicateKeyError` race) |
+| `USER_EXISTS` | 400 | `register` (pre-check, lost reclaim, or `DuplicateKeyError` race) |
 | `USER_CREATION_FAILED` | 500 | `register` (adapter returned no user) |
-| `USER_DELETION_FAILED` | 500 | `register` (rollback after email failure also failed) |
 | `EMAIL_SEND_FAILED` | 500 | `register`, `forgotPassword` |
 | `INVALID_TOKEN` | 400 | `verifyEmail`, `resetPassword` |
 | `INVALID_TOKEN` | 401 | `verifyAccessToken` |
-| `INVALID_CREDENTIALS` | 401 | `login` (unknown user or wrong password) |
-| `ACCOUNT_LOCKED` | 401 | `login` |
-| `INVALID_LOGIN_METHOD` | 400 | `login` (non-local account) |
-| `EMAIL_NOT_VERIFIED` | 401 | `login` |
+| `INVALID_CREDENTIALS` | 401 | `login` (unknown, locked, expired-unverified, or wrong password) |
+| `INVALID_LOGIN_METHOD` | 400 | `login` (non-local account after a valid password) |
+| `EMAIL_NOT_VERIFIED` | 401 | `login` (unverified local account after a valid password) |
+| `EMAIL_NOT_VERIFIED` | 400 | `findOrCreateOAuthUser` (provider did not return a verified, non-synthetic email) |
 | `MISSING_TOKEN` | 401 | `refresh` (empty raw token) |
-| `REFRESH_TOKEN_NOT_FOUND` | 401 | `refresh` |
+| `REFRESH_TOKEN_NOT_FOUND` | 401 | `refresh` (invalid token, or `tokenVersion` missing/mismatched) |
 | `REFRESH_TOKEN_EXPIRED` | 401 | `refresh` |
 | `REFRESH_TOKEN_REUSE_DETECTED` | 401 | `refresh` (family revoked) |
 | `REFRESH_TOKEN_CREATION_FAILED` | 500 | `login`, `refresh`, `oauthCallback` |
 | `UNEXPECTED_ERROR_OCCURRED` | 500 | `refresh` (token's user no longer exists) |
-| `USER_NOT_FOUND` | 404 | profile services |
+| `USER_NOT_FOUND` | 404 | `getProfile`, `updateProfile`, `updatePassword`, `deleteAccount`, `linkOAuthAccount` |
 | `SOCIAL_LOGIN_ACCOUNT` | 400 | `updatePassword` |
 | `INVALID_CURRENT_PASSWORD` | 400 | `updatePassword` |
-| `DUPLICATE_KEY` | 400 | `updateProfile`, `updatePassword`, `findOrCreateOAuthUser`; also defensive handling in `login` and `forgotPassword` |
-| `OAUTH_FAILED` | 401 | `oauthCallback` |
-| `OAUTH_INVALID_USER` | 401 | `oauthCallback` |
+| `DUPLICATE_KEY` | 400 | `updateProfile`, `updatePassword`, and defensive handling in `login` and `forgotPassword` |
+| `SESSION_CHANGED` | 401 | `updatePassword`, `linkOAuthAccount` (compare-and-set miss) |
+| `OAUTH_FAILED` | 401 | `findOrCreateOAuthUser` (legacy synthetic account), `oauthCallback` |
+| `OAUTH_INVALID_USER` | 401 | `oauthCallback` (provider id, verification, or email check failed) |
+| `OAUTH_ACCOUNT_EXISTS` | 409 | `findOrCreateOAuthUser` (email collision or uniqueness race) |
+| `OAUTH_LINK_INVALID` | 409 | `linkOAuthAccount` (different id already linked, id owned by another user, or uniqueness race) |
 
-`AuthErrorCode` also declares `MISSING_CREDENTIALS` and `INVALID_EMAIL`. No shipped service currently throws either; they exist for adapters or host code.
+`AuthErrorCode` also declares `ACCOUNT_LOCKED`, `USER_DELETION_FAILED`, `MISSING_CREDENTIALS`, and `INVALID_EMAIL`. No shipped service currently throws them; they remain available for adapters or host code.
 
 Anything else is passed through unchanged: a database outage is not converted into an auth error, except where a service explicitly documents otherwise (for example `oauthCallback` maps a user-update failure to `OAUTH_FAILED`).
 
@@ -936,46 +1015,49 @@ The values below are the shipped defaults and are enforced in code, not just doc
 | Aspect | Shipped behavior |
 |---|---|
 | Password hashing | bcrypt, 10 rounds by default (`passwordHashRounds`). Password fields are stripped from login/profile results. |
-| Access token | JWT **HS256**, **15 minutes** by default, payload `{ id, email, username, tokenType: 'access' }`. `verifyAccessToken` rejects any other `tokenType`. |
+| Access token | JWT **HS256**, **15 minutes** by default, payload `{ id, email, username, tokenType: 'access', tokenVersion }`. `verifyAccessToken` rejects any other `tokenType` or missing/non-integer version; guards must compare the version with the stored user to enforce revocation. |
 | JWT secret | Must be a non-empty string of **at least 32 characters**; checked before signing. |
-| Refresh token | Opaque `lookupId.secret`; **7 days** by default. Only the secret is bcrypt-hashed at rest. The 16-byte lookup id lets storage find the record before one constant-time bcrypt comparison. |
-| Rotation | Every `refresh` atomically claims the old token and issues a successor in the same family. |
+| Refresh token | Opaque `lookupId.secret`; **7 days** by default; carries `tokenVersion`. Only the secret is bcrypt-hashed at rest. The 16-byte lookup id lets storage find the record before one constant-time bcrypt comparison. |
+| Rotation | Every `refresh` atomically claims the old token and issues a successor in the same family with the same `tokenVersion`. A missing or mismatched version revokes the family. |
 | Replay detection | Presenting an already-claimed token revokes the entire family. A post-issuance predecessor re-check closes the race between successor creation and family revocation. |
-| Email verification | Single-use, 24 hours by default, atomic expiry-guarded consumption. Unknown, expired, and used tokens are indistinguishable (`INVALID_TOKEN`). |
-| Password reset | Single-use, 1 hour by default, atomic expiry-guarded consumption. All refresh tokens are revoked before the password changes. |
-| Login lockout | 5 failed attempts → 15-minute lock by default. An active lock is re-checked before password comparison, and its window is not extended by further failures. |
-| Enumeration behavior | Unknown-user and wrong-password login both return `INVALID_CREDENTIALS`. `forgotPassword` always returns the generic message for unknown and social accounts. Note that lockout, unverified-email, and social-account states intentionally return distinct codes, so `login` is not fully indistinguishable across all account states. |
-| OAuth linking | Email-based linking requires `isEmailVerified: true`. OAuth-created accounts receive a random, unusable bcrypt password and `isVerified: true`. |
+| Email verification | Single-use, 24 hours by default, atomic expiry-guarded consumption. Unknown, expired, and used tokens are indistinguishable (`INVALID_TOKEN`). Resend is cooldown-limited, rotates the token atomically, and expired unverified accounts are reclaimable after 7 days by default. |
+| Password reset | Single-use, 1 hour by default, atomic expiry-guarded consumption, and token sent only in a URL fragment. All refresh tokens are revoked and `tokenVersion` advances before the password change completes, invalidating existing access tokens too. |
+| Session revocation | Password reset, password change, and explicit OAuth linking increment `tokenVersion`; old access and refresh tokens stop working. Logout revokes the presented token family. |
+| Login lockout | 5 failed attempts → 15-minute lock by default. Unknown, locked, and expired-unverified accounts compare against a dummy hash and return `INVALID_CREDENTIALS`, so account state is not a password oracle. An active lock is not extended by further failures. |
+| Enumeration behavior | Unknown, locked, expired-unverified, and wrong-password logins all return `INVALID_CREDENTIALS`. Non-local and unverified accounts reveal their state only after a valid password. `forgotPassword` and `resendVerification` return generic outcomes. |
+| OAuth linking | No automatic linking by email. New OAuth accounts require a provider-verified, non-synthetic email; collisions throw `OAUTH_ACCOUNT_EXISTS`. Linking is explicit via `linkOAuthAccount`, preserves the account's primary provider, notifies the owner, and revokes sessions. Callbacks reload the user and verify the provider id. |
+| Adapter contract | Storage adapters declare `capabilities` asserted at runtime (`contractVersion: 1`, atomic compare-and-set, unique constraints, query operators). `@cred-kit/adapter-conformance` proves the semantics. |
 | Audit isolation | Audit writes can never fail the operation that triggered them. |
 | Transport | Not handled. Core returns raw tokens; cookie flags, CSRF, CORS, rate limits, and TLS belong to the host. |
 
-**Deployment requirements for these guarantees:** atomic `findOneAndUpdate` implementations, unique indexes on username and email (and ideally token lookup ids), a shared database across instances, and synchronized clocks.
+**Deployment requirements for these guarantees:** atomic `findOneAndUpdate` implementations, unique indexes on username, email, refresh-token `lookupId`, and refresh-token `token`, a shared database across instances, and synchronized clocks. Run `@cred-kit/adapter-conformance` for custom storage adapters.
 
 ---
 
 ## Limitations
 
-- **Verify email link is consumed but could be burned.** GET /auth/verify-email/:token consumes the token; mail scanners/Link previews can burn it
-
-- **No email verification resend route** Currently no email verification resend controller or route present.
-
-- **No Email change supported** No email change support for local and oauth accounts. 
+- **No email-change flow.** Neither local nor OAuth accounts can change their email address through core today.
+- **OAuth signup requires a verified, real provider email.** Providers that do not return a verified email address are rejected with `EMAIL_NOT_VERIFIED`; the user can sign up locally first and link the provider explicitly.
+- **Reset pages must read the URL fragment.** Reset tokens live in `#token=...`, which is never sent to the server in HTTP requests; the client reset page must parse it and submit the token in the request body.
+- **Unverified reclaim is lazy in core.** Registration reclaims expired unverified accounts and MongoDB adds a partial TTL index, but other storage adapters should schedule cleanup for expired unverified users and tokens.
 
 ## Production checklist
 
 - **Validate before calling services.** Use the exported schemas or your own rules. `register` will hash a 2-character password if you pass one, and `resetPassword` will accept it too.
 - **Keep the JWT secret out of source control.** Generate at least 32 characters, rotate deliberately, and remember that rotating invalidates existing access tokens.
 - **Store both tokens safely.** If you use cookies, set `httpOnly`, `secure` in production, an appropriate `sameSite` policy, and scope the refresh cookie narrowly. If you use headers or a body, protect them with the same care.
-- **Make adapters truly atomic.** Refresh rotation, email verification, and password reset all rely on compare-and-set semantics. A read-then-write adapter silently breaks single-use guarantees.
+- **Configure `passwordResetPageUrl`.** Core has no default; pass an absolute `https://` page URL with no query/fragment. Read the token from the fragment on the client and send it in the request body.
+- **Prove adapter semantics.** Declare the required capabilities, then run `@cred-kit/adapter-conformance` against your user and refresh-token adapters in your test suite. A read-then-write adapter silently breaks single-use and claim guarantees.
 - **Translate uniqueness errors.** Map native duplicate errors to `DuplicateKeyError`; never leak driver errors into core.
-- **Add indexes.** Unique username/email, refresh-token `lookupId`, `family`, `user`, and expiry cleanup are storage responsibilities.
-- **Rate-limit at the edge.** Core implements lockout, not request throttling. Add IP- and account-based limits to registration, login, refresh, forgot-password, and OAuth endpoints.
-- **Handle send failures deliberately.** `register` rolls back the user; `forgotPassword` clears the token. Surface `EMAIL_SEND_FAILED` as a retryable service error.
-- **Treat `forgotPassword` output as opaque.** Do not let clients distinguish the trailing-period branches or the audit metadata.
-- **Decide OAuth linking policy up front.** Linking a local account flips its `provider` and disables password login/change. If you need multi-provider password accounts, plan an explicit linking flow instead.
+- **Add indexes.** Unique username/email, refresh-token `lookupId` and `token`, plus indexes on `family`, `user`, and expiry cleanup are storage responsibilities.
+- **Rate-limit at the edge.** Core implements lockout and a verification-resend cooldown, not request throttling. Add IP- and account-based limits to registration, login, resend, refresh, forgot-password, reset-password, and OAuth endpoints.
+- **Handle send failures deliberately.** `register` keeps the pending user, clears `verificationSentAt`, and throws `EMAIL_SEND_FAILED`; `forgotPassword` clears the reset token and throws `EMAIL_SEND_FAILED`. `resendVerification` swallows send failures and responds generically.
+- **Treat `forgotPassword` and `resendVerification` output as opaque.** Every branch returns the same message; do not forward audit metadata.
+- **Link OAuth providers explicitly.** Use `linkOAuthAccount` from an authenticated flow. Do not build your own email-based linking; new OAuth logins only create accounts for verified, non-synthetic provider emails.
+- **Enforce access-token revocation in guards.** Compare the JWT `tokenVersion` with the stored user on each request (and reject deleted or unverified users); `verifyAccessToken` alone checks signature and shape, not revocation.
 - **Keep audit stores available but non-critical.** Never make an auth request depend on an audit write succeeding.
 - **Log responsibly.** Do not log raw refresh tokens, verification tokens, reset tokens, passwords, or JWT secrets. Audit metadata from core contains reasons and identifiers, not credentials.
-- **Clean up expired records.** Core enforces expiry on use; adapters/storage should also expire old refresh tokens and audit logs according to your retention policy.
+- **Clean up expired records.** Core enforces expiry on use and reclaims expired unverified accounts during registration; adapters/storage should also expire old refresh tokens, audit logs, and unverified users according to your retention policy.
 
 ---
 
@@ -988,9 +1070,9 @@ pnpm test        # vitest run
 pnpm test:watch  # watch mode
 ```
 
-Current state: **7 test files, 138 passing tests**, covering registration, verification, login and lockout, refresh rotation and replay races, password reset, OAuth linking and callbacks, profiles, audit pagination, token helpers, and every exported validator. If the counts drift, the tests in `src/**/*.test.ts` are the source of truth.
+Current state: **7 test files, 173 passing tests**, covering registration and reclaim, verification and resend, dummy-hash login and lockout, refresh rotation/version revocation and replay races, password reset, explicit OAuth linking and callbacks, profiles, audit pagination, token helpers, adapter contract assertions, and every exported validator. If the counts drift, the tests in `src/**/*.test.ts` are the source of truth.
 
-The fakes in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/src/__tests__/fakes.ts) are a working reference for adapter behavior, including `DuplicateKeyError` translation, query-operator matching, and newest-first audit pagination. Reuse that pattern to test your own adapter against the contracts above.
+The fakes in [`src/__tests__/fakes.ts`](https://github.com/NehanAhmed/cred-kit/blob/main/packages/core/src/__tests__/fakes.ts) are a working reference for adapter behavior, including `DuplicateKeyError` translation, query-operator matching, and newest-first audit pagination. For production adapters, also run the executable checks in [`@cred-kit/adapter-conformance`](../adapter-conformance).
 
 ---
 
@@ -1005,16 +1087,18 @@ packages/core/
 │   │   ├── auth-error.ts         AuthError + AuthErrorCode
 │   │   └── duplicate-key-error.ts
 │   ├── helpers/
+│   │   ├── adapter.helper.ts     runtime adapter capability/method assertions
 │   │   ├── auth.helper.ts        token, JWT, bcrypt utilities
 │   │   └── audit.helper.ts       fire-and-forget audit writer
 │   ├── services/
-│   │   ├── auth.service.ts       register, verifyEmail, login, logout,
-│   │   │                         refresh, forgotPassword, resetPassword
-│   │   ├── oauth.service.ts      findOrCreateOAuthUser, oauthCallback
+│   │   ├── auth.service.ts       register, verifyEmail, resendVerification,
+│   │   │                         login, logout, refresh, forgot/resetPassword
+│   │   ├── oauth.service.ts      findOrCreateOAuthUser, linkOAuthAccount,
+│   │   │                         oauthCallback
 │   │   ├── profile.service.ts    get/update profile, password, deletion
 │   │   └── audit.service.ts      paginated audit-log listing
 │   ├── templates/
-│   │   └── email.templates.ts    minimal HTML email fragments
+│   │   └── email.templates.ts    verification, reset, OAuth-linked HTML fragments
 │   ├── types/
 │   │   ├── auth.types.ts         User, token, request/response types
 │   │   ├── deps.types.ts         adapter interfaces

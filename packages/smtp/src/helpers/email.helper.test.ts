@@ -3,6 +3,8 @@ import { createEmailAdapter, type EmailSender, type OutboundEmail } from './emai
 
 const BACKEND_URL = 'https://api.example.com';
 const EMAIL_FROM = 'no-reply@example.com';
+const resetUrl = (token = 'reset-token'): string =>
+  `https://app.example.com/reset-password#token=${encodeURIComponent(token)}`;
 
 const createCapturingSender = () => {
   const sent: OutboundEmail[] = [];
@@ -72,17 +74,35 @@ describe('createEmailAdapter', () => {
     expect((error as Error).cause).toBe(transportError);
   });
 
-  it('builds the reset link and states the expiry in UTC by default', async () => {
+  it('renders the client reset URL and states the expiry in UTC by default', async () => {
     const { adapter, sent } = buildAdapter();
+    const url = resetUrl();
 
-    await adapter.sendPasswordReset('user@example.com', 'reset-token');
+    await adapter.sendPasswordReset('user@example.com', url);
 
     expect(sent[0]).toMatchObject({
       to: 'user@example.com',
       subject: 'Password Reset Link'
     });
-    expect(sent[0].html).toContain(`${BACKEND_URL}/api/auth/reset-password/reset-token`);
+    expect(sent[0].html).toContain(url);
     expect(sent[0].html).toMatch(/expire at [A-Z][a-z]{2} \d{1,2}, \d{4}, .* UTC/);
+  });
+
+  it.each([
+    ['a relative URL', '/reset-password#token=reset-token'],
+    ['a non-http scheme', 'ftp://app.example.com/reset-password#token=reset-token'],
+    ['a missing token fragment', 'https://app.example.com/reset-password'],
+    [
+      'a token in the query instead of the fragment',
+      'https://app.example.com/reset-password?token=reset-token'
+    ],
+    ['a token in the path', 'https://app.example.com/reset-password/reset-token'],
+    ['an empty token fragment', 'https://app.example.com/reset-password#token=']
+  ])('rejects an unsafe reset URL: %s', async (_label, url) => {
+    const { adapter, sent } = buildAdapter();
+
+    await expect(adapter.sendPasswordReset('user@example.com', url)).rejects.toThrow(/reset URL/);
+    expect(sent).toHaveLength(0);
   });
 
   it('tolerates a trailing slash on BACKEND_URL', async () => {
@@ -102,16 +122,30 @@ describe('createEmailAdapter', () => {
     expect(sent[0].html).toContain('/api/auth/verify-email/a%2Fb%2Bc%20d');
   });
 
-  it('uses a custom auth path prefix for verification and reset links', async () => {
+  it('uses a custom auth path prefix for verification links but not reset URLs', async () => {
     const { adapter, sent } = buildAdapter({ authPathPrefix: '/auth' });
 
     await adapter.sendEmailVerification('user@example.com', 'raw-token');
-    await adapter.sendPasswordReset('user@example.com', 'reset-token');
+    await adapter.sendPasswordReset('user@example.com', resetUrl());
 
     expect(sent[0].html).toContain(`${BACKEND_URL}/auth/verify-email/raw-token`);
     expect(sent[0].html).not.toContain('/api/auth/');
-    expect(sent[1].html).toContain(`${BACKEND_URL}/auth/reset-password/reset-token`);
-    expect(sent[1].html).not.toContain('/api/auth/');
+    expect(sent[1].html).toContain(resetUrl());
+    expect(sent[1].html).not.toContain('/auth/reset-password');
+  });
+
+  it('sends an OAuth account-linked notification', async () => {
+    const { adapter, sent } = buildAdapter();
+
+    await adapter.sendOAuthAccountLinked?.('user@example.com', 'google');
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      from: EMAIL_FROM,
+      to: 'user@example.com',
+      subject: 'OAuth Account Linked'
+    });
+    expect(sent[0].html).toContain('google');
   });
 
   it.each([
@@ -136,7 +170,7 @@ describe('createEmailAdapter', () => {
   it('honours a custom time zone for the reset expiry', async () => {
     const { adapter, sent } = buildAdapter({ timeZone: 'Asia/Kolkata' });
 
-    await adapter.sendPasswordReset('user@example.com', 'reset-token');
+    await adapter.sendPasswordReset('user@example.com', resetUrl());
 
     expect(sent[0].html).toMatch(/GMT\+5:30/);
   });

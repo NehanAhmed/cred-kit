@@ -1,4 +1,9 @@
-import { emailVerification, passwordReset, type EmailAdapter } from '@cred-kit/core';
+import {
+  emailVerification,
+  oauthAccountLinked,
+  passwordReset,
+  type EmailAdapter
+} from '@cred-kit/core';
 
 const PREFIX = '@cred-kit/smtp';
 
@@ -7,6 +12,7 @@ const DEFAULT_RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 const EMAIL_VERIFICATION_SUBJECT = 'Email Verification';
 const PASSWORD_RESET_SUBJECT = 'Password Reset Link';
+const OAUTH_ACCOUNT_LINKED_SUBJECT = 'OAuth Account Linked';
 
 /** Transport-neutral message handed to an email transport. */
 export type OutboundEmail = {
@@ -25,10 +31,11 @@ export type emailAdapterOptions = {
   /** Public base URL used to build the verification and reset links. */
   BACKEND_URL: string;
   /**
-   * Public path prefix for the auth routes, used to build the verification and
-   * reset links. Defaults to `/api/auth`. Set this to the prefix your host
-   * mounts the router under (for example `/auth` when the router is mounted at
-   * `/auth` rather than `/api`).
+   * Public path prefix for the auth routes, used to build verification links.
+   * Defaults to `/api/auth`. Set this to the prefix your host mounts the router
+   * under (for example `/auth` when the router is mounted at `/auth` rather
+   * than `/api`). Password-reset links are built by core/client configuration,
+   * not from this prefix.
    */
   authPathPrefix?: string;
   /** IANA time zone used for the reset-link expiry. Defaults to `UTC`. */
@@ -137,15 +144,36 @@ const createExpiryFormatter = (timeZone: string): ((date: Date) => string) => {
   return (date) => formatter.format(date);
 };
 
+const parseResetUrl = (value: string): string => {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${PREFIX}: reset URL must be an absolute URL`);
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`${PREFIX}: reset URL must use http or https`);
+  }
+
+  const token = new URLSearchParams(url.hash.slice(1)).get('token');
+  if (!token) {
+    throw new Error(`${PREFIX}: reset URL must carry the token in a #token= fragment`);
+  }
+
+  return url.toString();
+};
+
 /**
  * Maps core's `EmailAdapter` contract onto a transport supplied by the caller.
  *
  * Both built-in transports (SMTP and Resend) go through this function so email
  * copy, link building and expiry formatting can never drift apart.
  *
- * Every send is awaited: core deletes a freshly registered user when
- * `sendEmailVerification` rejects, so swallowing the transport error would
- * leave an unverifiable account behind. Failures are re-thrown with the
+ * Every send is awaited and failures are propagated: core keeps a pending
+ * registration when `sendEmailVerification` rejects and leaves the reset token
+ * rolled back when `sendPasswordReset` rejects. Failures are re-thrown with the
  * transport error preserved as `cause`; the raw token never appears in the
  * message.
  */
@@ -176,11 +204,14 @@ export const createEmailAdapter = (
 
       await sendMessage(email, EMAIL_VERIFICATION_SUBJECT, emailVerification(verificationLink));
     },
-    sendPasswordReset: async (email: string, rawToken: string): Promise<void> => {
-      const resetLink = `${backendUrl}${authPathPrefix}/reset-password/${encodeURIComponent(rawToken)}`;
+    sendPasswordReset: async (email: string, resetUrl: string): Promise<void> => {
+      const resetLink = parseResetUrl(resetUrl);
       const expiresAt = formatExpiry(new Date(Date.now() + resetTokenTtlMs));
 
       await sendMessage(email, PASSWORD_RESET_SUBJECT, passwordReset(resetLink, expiresAt));
+    },
+    sendOAuthAccountLinked: async (email: string, provider: 'google' | 'github'): Promise<void> => {
+      await sendMessage(email, OAUTH_ACCOUNT_LINKED_SUBJECT, oauthAccountLinked(provider));
     }
   };
 };

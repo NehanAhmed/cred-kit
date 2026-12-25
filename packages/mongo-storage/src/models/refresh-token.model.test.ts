@@ -64,8 +64,24 @@ describe('getRefreshModel', () => {
     });
 
     expect(token.consumed).toBe(false);
+    expect(token.tokenVersion).toBeNull();
     expect(token.createdAt).toBeInstanceOf(Date);
     expect(token.updatedAt).toBeInstanceOf(Date);
+  });
+
+  it('persists the token version bound to the refresh token', async () => {
+    const token = await RefreshToken.create({
+      token: 'hashed-token',
+      user: userId,
+      family: 'family-1',
+      expiresAt,
+      tokenVersion: 4
+    });
+
+    expect(token.tokenVersion).toBe(4);
+
+    const stored = await RefreshToken.findOne({ token: 'hashed-token' }).lean();
+    expect(stored?.tokenVersion).toBe(4);
   });
 
   it('casts the user reference to an ObjectId', async () => {

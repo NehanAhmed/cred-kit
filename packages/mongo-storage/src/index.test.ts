@@ -93,6 +93,39 @@ describe('mongooseStorage', () => {
       expect(database.connection.readyState).toBe(1);
     });
 
+    it('waits for every model index initializer before becoming ready', async () => {
+      const storage = mongooseStorage({ connection: database.connection });
+      let release = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const spies = ['CredUser', 'CredRefreshToken', 'CredAuditLog'].map((name) => {
+        const model = database.connection.models[name];
+        if (!model) throw new Error(`Expected model ${name} to be registered`);
+        return vi.spyOn(model, 'init').mockImplementation(async () => {
+          await gate;
+          return model;
+        });
+      });
+
+      let settled = false;
+      const ready = storage.ready().then(() => {
+        settled = true;
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(settled).toBe(false);
+      expect(spies.every((spy) => spy.mock.calls.length === 1)).toBe(true);
+
+      release();
+      await ready;
+
+      expect(settled).toBe(true);
+      for (const spy of spies) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+    });
+
     it('does not close a connection it does not own', async () => {
       const storage = mongooseStorage({ connection: database.connection });
       const closeSpy = vi.spyOn(database.connection, 'close');

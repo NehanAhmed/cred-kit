@@ -5,7 +5,7 @@
 
 Express 5 transport adapter for cred-kit: one mountable router for registration, login, OAuth, profiles, and audit logs.
 
-> **Pre-1.0:** this package is version `0.1.0`. Its public API may change between minor versions.
+> **Pre-1.0:** this package is version `0.3.0`. Its public API may change between minor versions.
 
 ## Overview
 
@@ -18,7 +18,7 @@ What this package does not do:
 - It does not create or start an HTTP server. You mount the returned router in your own Express app.
 - It does not implement storage or email delivery itself. It constructs the sibling adapters or accepts yours.
 - It does not provide CORS, helmet, HTTPS, or `trust proxy` configuration.
-- It does not build email verification or password reset links.
+- It does not build email verification or reset links or host your frontend reset page. The bundled `@cred-kit/smtp` adapter builds verification links and core builds direct client password-reset links.
 - Host routes that need authentication should use the exported `createAuthGuard`.
 
 ## Contents
@@ -48,14 +48,15 @@ What this package does not do:
 ## Features
 
 - A single `credExpress(config)` factory that returns a mountable Express 5 `Router` with a `close()` method.
-- Registration, login, logout, refresh, email verification, forgot-password, and reset-password routes.
-- Google and GitHub OAuth authorization-code flows implemented with `fetch`, without Passport.
+- Registration, login, logout, refresh, email verification, resend-verification, forgot-password, and reset-password routes.
+- Google and GitHub OAuth login and explicit authenticated account-linking routes, implemented with `fetch` and no Passport.
 - Profile read, update, password change, account deletion, and paginated audit-log routes.
-- Startup configuration validation with descriptive errors before any request is served.
-- Built-in construction of `@cred-kit/mongo-storage` and `@cred-kit/smtp` from configuration, or injection of prebuilt `@cred-kit/core` adapters.
-- Rotating refresh tokens in `httpOnly` cookies, with cookie clearing when core reports an invalid, expired, or replayed refresh token.
+- Startup configuration validation with descriptive errors before any request is served, including storage adapter capability checks.
+- Built-in construction of `@cred-kit/mongo-storage` and `@cred-kit/smtp` from configuration, or injection of prebuilt `@cred-kit/core` adapters; MongoDB startup waits for model index initialization.
+- Rotating refresh tokens in `httpOnly` cookies, with session versions checked against the stored user and cookie clearing when core reports an invalid, expired, or replayed refresh token.
+- Explicit OAuth linking with signed state bound to the signed-in user and provider; no automatic email linking and no provider flip on link.
 - Router-scoped `express.json()` and `cookieParser()` middleware.
-- Configurable rate limits with a broad limiter per route group and tighter per-route limiters.
+- Configurable rate limits with a broad limiter per route group and tighter per-route limiters (13 limiter/store-factory calls including health).
 - JSON success and error envelopes, a single `AuthError` boundary, and JSON responses for malformed or oversized request bodies.
 - ESM-only package with bundled TypeScript declarations.
 
@@ -65,7 +66,7 @@ What this package does not do:
 | -------------------- | --------------------------------------------- | --------------------------------------------------------- |
 | Node.js              | `>=22`                                        | `engines.node`; observed tsdown build target `node22.0.0` |
 | Express              | `^5.2.1`                                      | `peerDependencies`; the router uses Express 5             |
-| `@cred-kit/core`     | `0.1.0` in this repository (workspace-linked) | `dependencies`; installed automatically                   |
+| `@cred-kit/core`     | `0.2.0` in this repository (workspace-linked) | `dependencies`; installed automatically                   |
 | `cookie-parser`      | `^1.4.7`                                      | `peerDependencies`; imported by the router                |
 | `express-rate-limit` | `^8.5.2`                                      | `peerDependencies`; imported by the middleware            |
 | `mongoose`           | `^9.7.0`                                      | `peerDependencies`; used by the bundled MongoDB adapter   |
@@ -120,7 +121,7 @@ process.on('SIGTERM', () => {
 });
 ```
 
-`credExpress` is asynchronous. It resolves the configuration, builds the configured database and email adapters, and waits for the MongoDB connection before returning when it builds the MongoDB adapter. Mount the resolved router, not the promise.
+`credExpress` is asynchronous. It resolves the configuration, builds the configured database and email adapters, and awaits `ready()` for both `{ uri }` and `{ connection }` MongoDB storage, which waits for the connection and calls `init()` on the user, refresh-token, and audit models so indexes exist before the first request.
 
 The mount path must match the configured `basePath` (default `/api`). See [Mounting and base path](#mounting-and-base-path).
 
@@ -164,9 +165,11 @@ interface CredExpressConfig {
   oauth?: CredOAuthConfig;
   cookies?: CredCookieConfig;
   rateLimits?: CredRateLimitsInput;
+  rateLimitStoreFactory?: CredRateLimitStoreFactory;
   core?: Partial<CredConfig>;
   jsonBodyLimit?: string;
   logger?: CredErrorLogger;
+  health?: CredHealthConfig;
 }
 ```
 
@@ -175,16 +178,17 @@ interface CredExpressConfig {
 | `database`              | `CredDatabaseInput`   | yes      | —                                                 | Mongo options (`{ uri }` or `{ connection }`) or prebuilt `{ user, refreshToken, audit? }` adapters                            |
 | `email`                 | `CredEmailInput`      | yes      | —                                                 | Email service options (`EMAIL_FROM`, `BACKEND_URL`, plus adapter options) or a prebuilt `EmailAdapter`                         |
 | `jwtSecret`             | `string`              | yes      | —                                                 | JWT signing secret; core requires at least 32 characters                                                                       |
-| `clientUrl`             | `string`              | yes      | —                                                 | Absolute `http`/`https` URL used as the prefix for verification and OAuth redirects                                            |
+| `clientUrl`             | `string`              | yes      | —                                                 | Absolute `http`/`https` URL used as the prefix for verification, reset-page default, and OAuth redirects                       |
 | `backendUrl`            | `string`              | yes      | —                                                 | Absolute `http`/`https` public API URL used to build OAuth callback URLs                                                       |
 | `basePath`              | `string`              | no       | `/api`                                            | Public path where the router is mounted; must match `app.use(...)`                                                             |
 | `oauth`                 | `CredOAuthConfig`     | no       | `{}`                                              | Optional Google and GitHub credentials                                                                                         |
 | `cookies`               | `CredCookieConfig`    | no       | see [Cookies and sessions](#cookies-and-sessions) | Cookie names, paths, lifetimes, and flags                                                                                      |
 | `rateLimits`            | `CredRateLimitsInput` | no       | `defaultCredRateLimits`                           | Per-limiter partial overrides                                                                                                  |
-| `rateLimitStoreFactory` | `(keyPrefix: string) => Store` | no       | in-memory store                                   | Factory for the rate-limit store. Called once per limiter with a distinct key prefix, so a shared backend keeps counters isolated. |
-| `core`                  | `Partial<CredConfig>` | no       | core defaults                                     | Token lifetimes, bcrypt rounds, lockout policy, audit page sizes                                                               |
+| `rateLimitStoreFactory` | `CredRateLimitStoreFactory` | no | in-memory store                                   | Factory for the rate-limit store. Called once per limiter with a distinct key prefix, so a shared backend keeps counters isolated. |
+| `core`                  | `Partial<CredConfig>` | no       | core defaults                                     | Token lifetimes, bcrypt rounds, lockout policy, resend cooldown, unverified TTL, `passwordResetPageUrl`, audit page sizes       |
 | `jsonBodyLimit`         | `string`              | no       | `10kb`                                            | JSON body limit for the mounted router                                                                                         |
 | `logger`                | `CredErrorLogger`     | no       | `console`                                         | Object with an `error(...args)` method for unexpected errors                                                                   |
+| `health`                | `CredHealthConfig`    | no       | enabled                                           | Health route toggle, optional async check, and rate-limit override                                                             |
 
 ### Database
 
@@ -205,9 +209,9 @@ database: {
 }
 ```
 
-For `{ uri }`, the adapter creates a `@cred-kit/mongo-storage` instance and awaits `ready()` before returning the router. For `{ connection }`, it uses the existing Mongoose connection. Only the `uri` or `connection` property is passed to the storage adapter; other properties on that object are ignored.
+For both `{ uri }` and `{ connection }`, the adapter creates a `@cred-kit/mongo-storage` instance and awaits `ready()` before returning the router. `ready()` awaits the connection and calls `init()` on the user, refresh-token, and audit models so indexes exist before traffic. Only the `uri` or `connection` property is passed to the storage adapter; other properties on that object are ignored.
 
-Prebuilt adapters must implement the `@cred-kit/core` interfaces `UserDatabaseAdapter` and `RefreshTokenDatabaseAdapter`; `audit` is optional and must implement `AuditDatabaseAdapter`. The resolver checks the required methods at startup.
+Prebuilt adapters must implement the `@cred-kit/core` interfaces `UserDatabaseAdapter` and `RefreshTokenDatabaseAdapter`; `audit` is optional and must implement `AuditDatabaseAdapter`. At startup the resolver runs `assertUserAdapterContract` / `assertRefreshTokenAdapterContract`, checking the declared `capabilities` descriptor (`contractVersion: 1`, `atomicCompareAndSet`, `uniqueConstraints`, `queryOperators`) and every required method.
 
 `database` cannot combine `uri`/`connection` with prebuilt adapters, and it cannot set both `uri` and `connection`.
 
@@ -229,7 +233,9 @@ email: {
 email: myEmailAdapter
 ```
 
-When using service options, `EMAIL_FROM` must be a non-empty string and `BACKEND_URL` must be an absolute `http`/`https` URL without a query string or fragment. Other fields are forwarded to the email service, including `authPathPrefix` (default `/api/auth`), which controls the verification and reset links. An object with `sendEmailVerification` or `sendPasswordReset` is treated as a prebuilt adapter, and both methods are required.
+When using service options, `EMAIL_FROM` must be a non-empty string and `BACKEND_URL` must be an absolute `http`/`https` URL without a query string or fragment. Other fields are forwarded to the email service, including `authPathPrefix` (default `/api/auth`), which controls verification links only. An object with `sendEmailVerification` or `sendPasswordReset` is treated as a prebuilt adapter, and both methods are required; `sendOAuthAccountLinked` is optional and used after explicit OAuth linking.
+
+Password-reset links are built by core from `core.passwordResetPageUrl`, which defaults to `${clientUrl}/reset-password`. Configure an absolute `http`/`https` URL with no query or fragment when your reset page lives elsewhere. The token is appended as `#token=...` and is never sent in an API path or query string. The client reset page reads the fragment and submits the token in the JSON body of `POST /auth/reset-password`.
 
 ### Core tunables
 
@@ -245,6 +251,9 @@ When using service options, `EMAIL_FROM` must be a non-empty string and `BACKEND
 | `lockoutDurationMs`      | `900000` (15 minutes) | Lockout duration                               |
 | `verificationTokenTtlMs` | `86400000` (24 hours) | Email-verification token lifetime              |
 | `resetTokenTtlMs`        | `3600000` (1 hour)    | Password-reset token lifetime                  |
+| `verificationResendCooldownMs` | `60000` (1 minute) | Minimum delay between verification resends |
+| `unverifiedAccountTtlMs` | `604800000` (7 days)  | Unverified account retention before reclaim    |
+| `passwordResetPageUrl`   | `${clientUrl}/reset-password` (resolved in `resolveCredConfig`) | Absolute client reset page; token goes in `#token=` |
 | `auditMaxLimit`          | `100`                 | Maximum audit-log page size                    |
 | `auditDefaultLimit`      | `20`                  | Default audit-log page size                    |
 
@@ -274,6 +283,8 @@ Common messages:
 | Invalid body limit                | `@cred-kit/express: "jsonBodyLimit" must be a size such as "10kb" or "1mb", received "..."`                                           |
 | Invalid rate limit                | `@cred-kit/express: "rateLimits.login.max" must be a positive integer, received "0"`                                                  |
 | Invalid logger                    | `@cred-kit/express: "logger" must expose an error(...args) method`                                                                    |
+| Invalid reset page URL            | `@cred-kit/express: "core.passwordResetPageUrl" must be an absolute URL` / must use http or https / must not contain a query string or fragment |
+| Missing/invalid adapter capability| `cred-kit: "user" adapter must declare capabilities` or `cred-kit: "user" adapter must declare contractVersion 1, ...`                  |
 
 `clientUrl` and `backendUrl` are normalized by removing trailing slashes. `basePath` also has trailing slashes removed; `basePath: '/'` becomes an empty string, so the refresh cookie path becomes `/auth`.
 
@@ -312,7 +323,7 @@ app.use('/v1', cred);
 1. It scopes the refresh-token cookie and the OAuth state cookie to `${basePath}/auth`.
 2. It is appended to `backendUrl` to build the OAuth callback URL: `${backendUrl}${basePath}/auth/{provider}/callback`.
 
-It does not build email verification or reset links. The email adapter receives the recipient and the raw token; link construction is that adapter's responsibility. When you use the bundled `@cred-kit/smtp` options, set `authPathPrefix` to match the mount path so emailed links resolve:
+It does not build email links. For verification emails, the email adapter receives the raw token; when you use the bundled `@cred-kit/smtp` options, set `authPathPrefix` to match the mount path so emailed verification links resolve:
 
 ```ts
 // Router mounted at /v1: basePath and authPathPrefix must agree.
@@ -329,7 +340,7 @@ const cred = await credExpress({
 app.use('/v1', cred);
 ```
 
-Leaving `authPathPrefix` at `/api/auth` while mounting at `/v1` produces verification and reset links that return 404. The two settings are configured independently; the adapter does not derive one from the other.
+Leaving `authPathPrefix` at `/api/auth` while mounting at `/v1` produces verification links that return 404. Password-reset links are client links built from `core.passwordResetPageUrl` (default `${clientUrl}/reset-password`), not from `authPathPrefix` or `backendUrl`.
 
 A mount at `/` works with `basePath: '/'`:
 
@@ -353,7 +364,7 @@ backendUrl: 'https://api.example.com/api',
 basePath: '/api',
 ```
 
-`clientUrl` is used verbatim as the redirect prefix after trailing slashes are removed. Email verification redirects to `${clientUrl}/login?verified=...`, OAuth success redirects to `${clientUrl}/auth/callback`, and OAuth failures redirect to `${clientUrl}/login?error=...`.
+`clientUrl` is used verbatim as the redirect prefix after trailing slashes are removed. Email verification redirects to `${clientUrl}/login?verified=...`, OAuth success redirects to `${clientUrl}/auth/callback`, explicit link success redirects to `${clientUrl}/login?linked={provider}`, and failures redirect to `${clientUrl}/login?error=...`.
 
 ## Routes reference
 
@@ -364,17 +375,19 @@ All paths are relative to the mount point. With the default configuration, the f
 | `GET`    | `/health`                     | Public         | `health`                   | Check adapter health; does not set CSRF cookies                |
 | `POST`   | `/auth`                       | Public         | `auth`, `register`         | Register a user; sends a verification email; `201`             |
 | `POST`   | `/auth/login`                 | Public         | `auth`, `login`            | Log in with email or username plus password; sets cookies      |
-| `POST`   | `/auth/logout`                | Access cookie  | `auth`, `logout`           | Delete the presented refresh token and clear cookies           |
+| `POST`   | `/auth/logout`                | Refresh cookie | `auth`, `logout`           | Verify the refresh token, delete its whole family, and clear cookies |
 | `POST`   | `/auth/refresh`               | Refresh cookie | `auth`, `refresh`          | Rotate the refresh token and issue a new access token          |
 | `GET`    | `/auth/csrf-token`            | Public         | `auth`                     | Return the CSRF token and ensure the `csrfToken` cookie is set |
 | `GET`    | `/auth/verify-email/:token`   | Public         | `auth`, `verifyEmail`      | Verify an email address; always redirects                      |
+| `POST`   | `/auth/resend-verification`   | Public         | `auth`, `resendVerification` | Resend a verification email if eligible; generic response   |
 | `POST`   | `/auth/forgot-password`       | Public         | `auth`, `forgotPassword`   | Request a reset link; always returns the same message          |
-| `POST`   | `/auth/reset-password/:token` | Public         | `auth`, `resetPassword`    | Reset a password with a one-time token                         |
-| `GET`    | `/auth/reset-password/:token` | Public         | `auth`, `resetPassword`    | Redirect the reset email link to the client reset page         |
-| `GET`    | `/auth/google`                | Public         | `auth`, `oauth`            | Start Google OAuth                                             |
-| `GET`    | `/auth/google/callback`       | Public         | `auth`, `oauth`            | Finish Google OAuth                                            |
-| `GET`    | `/auth/github`                | Public         | `auth`, `oauth`            | Start GitHub OAuth                                             |
-| `GET`    | `/auth/github/callback`       | Public         | `auth`, `oauth`            | Finish GitHub OAuth                                            |
+| `POST`   | `/auth/reset-password`        | Public         | `auth`, `resetPassword`    | Reset a password with `{ token, password }` in the body        |
+| `GET`    | `/auth/google`                | Public         | `auth`, `oauth`            | Start Google OAuth login                                       |
+| `GET`    | `/auth/google/link`           | Access cookie  | `auth`, `oauth`            | Start explicit Google linking for the signed-in user           |
+| `GET`    | `/auth/google/callback`       | Public         | `auth`, `oauth`            | Finish Google OAuth login or explicit link                     |
+| `GET`    | `/auth/github`                | Public         | `auth`, `oauth`            | Start GitHub OAuth login                                       |
+| `GET`    | `/auth/github/link`           | Access cookie  | `auth`, `oauth`            | Start explicit GitHub linking for the signed-in user           |
+| `GET`    | `/auth/github/callback`       | Public         | `auth`, `oauth`            | Finish GitHub OAuth login or explicit link                     |
 | `GET`    | `/profile/me`                 | Access cookie  | `profile`                  | Return the current profile without `password`                  |
 | `PUT`    | `/profile/me`                 | Access cookie  | `profile`, `profileUpdate` | Update profile fields                                          |
 | `DELETE` | `/profile/me`                 | Access cookie  | `profile`                  | Delete the account and refresh tokens; clear cookies           |
@@ -385,7 +398,7 @@ Unmatched paths fall through to the host app's 404 handler and Express's default
 
 ### CSRF protection
 
-Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) must echo the `csrfToken` cookie in the `X-CSRF-Token` header. The router sets the cookie on any request and `GET /auth/csrf-token` also returns the token in the JSON envelope. Requests that create or recover a session — `POST /auth`, `/auth/login`, `/auth/forgot-password`, and `/auth/reset-password/:token` — are exempt; everything else, including logout, refresh, and profile changes, is protected. A missing or mismatched token returns `403` with the standard error envelope.
+Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) must echo the `csrfToken` cookie in the `X-CSRF-Token` header. The router sets the cookie on any request and `GET /auth/csrf-token` also returns the token in the JSON envelope. The only exempt paths are `POST /auth`, `POST /auth/login`, `POST /auth/forgot-password`, `POST /auth/resend-verification`, and `POST /auth/reset-password`; everything else, including logout, refresh, OAuth link starts (GET), and profile changes, is protected. A missing or mismatched token returns `403` with the standard error envelope.
 
 The cookie is deliberately not `httpOnly` so same-origin browser clients can read it from `document.cookie`. Cross-origin clients can call `GET /auth/csrf-token` and send the returned value in the header while keeping their cookies.
 
@@ -397,12 +410,13 @@ The OAuth routes are always mounted. Configuring `oauth.google` or `oauth.github
 | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /auth`                       | `username`, `email`, `password`, `bio?`, `phoneNumber?`, `gender?` | `username` 3–30 characters; valid email; password at least 8 characters with one uppercase letter and one digit; `bio` 3–200 characters; `phoneNumber` 10–15 digits; `gender` is `male`, `female`, or `other` |
 | `POST /auth/login`                 | `email?`, `username?`, `password`                                  | At least one of `email` or `username`; non-empty password                                                                                                                                                     |
+| `POST /auth/resend-verification`   | `email`                                                            | Valid email                                                                                                                                                                                                   |
 | `POST /auth/forgot-password`       | `email`                                                            | Valid email                                                                                                                                                                                                   |
-| `POST /auth/reset-password/:token` | `password`                                                         | Same password rules as registration                                                                                                                                                                           |
+| `POST /auth/reset-password`        | `token`, `password`                                                | Non-empty reset token; password follows the same rules as registration                                                                                                                                       |
 | `PUT /profile/me`                  | `username?`, `bio?`, `phoneNumber?`, `gender?`                     | Same field rules as registration; all fields optional                                                                                                                                                         |
 | `POST /profile/me/change-password` | `currentPassword`, `newPassword`                                   | Non-empty current password; new password follows the password rules                                                                                                                                           |
 
-Schemas come from `@cred-kit/core` (`registerSchema`, `loginSchema`, `passwordForgotSchema`, `passwordResetSchema`, `profileSchema`, `passwordChangeSchema`). Unknown fields are stripped. Validation runs with a middleware that accepts any object with `safeParse`; the adapter does not import Zod directly.
+Schemas come from `@cred-kit/core` (`registerSchema`, `loginSchema`, `resendVerificationSchema`, `passwordForgotSchema`, `passwordResetSchema`, `profileSchema`, `passwordChangeSchema`). Unknown fields are stripped. Validation runs with a middleware that accepts any object with `safeParse`; the adapter does not import Zod directly.
 
 `logout` and `refresh` accept no body validation. The OAuth routes accept no JSON body.
 
@@ -480,7 +494,19 @@ GET /api/auth/verify-email/:token
 
 A malformed, expired, or already-used token redirects to `https://app.example.com/login?verified=false`. The route never returns a JSON error for a bad token.
 
-Forgot password always returns the same response, whether or not the account exists:
+Resend verification always returns the same response:
+
+```json
+{
+  "success": true,
+  "message": "If an account exists and is unverified, a verification email has been sent",
+  "data": null
+}
+```
+
+The response is identical for unknown emails, already-verified accounts, social accounts, expired unverified accounts, and cooldown-limited requests. The account-level cooldown defaults to one minute.
+
+Forgot password always returns the same response, whether or not the account exists, and whether or not the email send failed:
 
 ```json
 {
@@ -492,17 +518,20 @@ Forgot password always returns the same response, whether or not the account exi
 
 Reset password:
 
+```http
+POST /api/auth/reset-password
+Content-Type: application/json
+
+{ "token": "<token-from-fragment>", "password": "NewPassword1" }
+```
+
 ```json
 { "success": true, "message": "Password reset successfully", "data": null }
 ```
 
-If the reset token is invalid or expired, the response is `400` with `Invalid or expired token`.
+If the reset token is invalid or expired, the response is `400` with `Invalid or expired token`. A successful reset also invalidates existing access and refresh tokens.
 
-Password-reset emails link to `GET {backendUrl}{authPathPrefix}/reset-password/:token`. That GET
-does not validate or consume the token; it redirects the browser to
-`${clientUrl}/reset-password?token=<token>`. The client page collects the new password and submits
-`POST /auth/reset-password/:token` with `{ "password": "..." }` to finish the reset. Change
-`clientUrl` if your frontend reset page lives somewhere other than `/reset-password`.
+Password-reset emails link directly to `${core.passwordResetPageUrl}#token=<token>`, which defaults to `${clientUrl}/reset-password#token=<token>`. No backend `GET /reset-password/:token` endpoint is involved and the token is never sent in a path or query string. The client reset page reads the fragment, collects the new password, and submits `{ token, password }` to `POST /api/auth/reset-password`. Change `core.passwordResetPageUrl` if your frontend reset page lives elsewhere.
 
 ### Profile and audit examples
 
@@ -581,7 +610,7 @@ Status: `503`.
 
 ### OAuth routes
 
-The four OAuth routes redirect rather than returning JSON. See [OAuth setup](#oauth-setup) for configuration, callback URLs, and outcomes.
+The six OAuth routes redirect rather than returning JSON. See [OAuth setup](#oauth-setup) for configuration, callback URLs, and outcomes.
 
 ## Response and error format
 
@@ -628,20 +657,28 @@ Observed responses:
 
 | Core error code                | Status | Message                                               | Trigger                                   |
 | ------------------------------ | ------ | ----------------------------------------------------- | ----------------------------------------- |
-| `INVALID_CREDENTIALS`          | `401`  | `Invalid Credentials`                                 | Login failure                             |
+| `INVALID_CREDENTIALS`          | `401`  | `Invalid Credentials`                                 | Unknown, locked, expired-unverified, or wrong password |
+| `INVALID_LOGIN_METHOD`         | `400`  | Social-login message                                  | Valid password on a non-local account     |
+| `EMAIL_NOT_VERIFIED`           | `401`  | `Please verify your email first.`                     | Valid password on an unverified account   |
 | `USER_EXISTS`                  | `400`  | `User already exists`                                 | Duplicate registration                    |
 | `MISSING_TOKEN`                | `401`  | `Refresh token not found.`                            | Refresh with no refresh cookie            |
-| `REFRESH_TOKEN_NOT_FOUND`      | `401`  | `Invalid token.`                                      | Refresh with a malformed or unknown token |
+| `REFRESH_TOKEN_NOT_FOUND`      | `401`  | `Invalid token.`                                      | Malformed/unknown token or stale version  |
 | `REFRESH_TOKEN_REUSE_DETECTED` | `401`  | `Refresh token reuse detected. All sessions revoked.` | Replaying a rotated refresh token         |
 | `INVALID_CURRENT_PASSWORD`     | `400`  | `Current password is incorrect`                       | Wrong password on change-password         |
+| `SESSION_CHANGED`              | `401`  | `Your session changed. Please sign in and try again.` | Concurrent change during password/link CAS |
 | `INVALID_TOKEN`                | `400`  | `Invalid or expired token`                            | Invalid password-reset token              |
+| `OAUTH_ACCOUNT_EXISTS`         | `409`  | Collision message                                     | OAuth login for an existing email (redirected, not JSON) |
+| `OAUTH_LINK_INVALID`           | `409`  | Conflict message                                      | Conflicting provider identity on explicit link |
+| `OAUTH_FAILED`                 | `401`  | Failure message                                       | OAuth callback cannot complete            |
 
 The auth middleware handles missing and invalid access tokens itself:
 
-| Condition                             | Status | Message         |
-| ------------------------------------- | ------ | --------------- |
-| No access-token cookie                | `401`  | `Unauthorized`  |
-| Invalid, expired, or non-access token | `401`  | `Invalid token` |
+| Condition                                                       | Status | Message         |
+| --------------------------------------------------------------- | ------ | --------------- |
+| No access-token cookie                                          | `401`  | `Unauthorized`  |
+| Invalid, expired, or non-access token                           | `401`  | `Invalid token` |
+| User deleted, unverified, or `tokenVersion` does not match     | `401`  | `Invalid token` |
+| Session lookup throws                                           | `401`  | `Invalid token` |
 
 Other errors:
 
@@ -690,10 +727,13 @@ Express sends this as `text/html; charset=utf-8` with the default string respons
 | Email verification | Success                                                | `${clientUrl}/login?verified=true`                |
 | Email verification | Invalid, expired, or used token                        | `${clientUrl}/login?verified=false`               |
 | OAuth start        | Provider not configured                                | `${clientUrl}/login?error={provider}_auth_failed` |
-| OAuth callback     | State missing or mismatched                            | `${clientUrl}/login?error=oauth_state_mismatch`   |
+| OAuth callback     | State missing, mismatched, or invalid link state        | `${clientUrl}/login?error=oauth_state_mismatch`   |
+| OAuth callback (login) | Email matches an existing account                  | `${clientUrl}/login?error=oauth_account_exists`   |
 | OAuth callback     | Provider error, missing code, or profile fetch failure | `${clientUrl}/login?error={provider}_auth_failed` |
-| OAuth callback     | Core could not create or link the user                 | `${clientUrl}/login?error=oauth_failed`           |
-| OAuth success      | User created or linked                                 | `${clientUrl}/auth/callback`                      |
+| OAuth callback     | Core could not create or complete the user             | `${clientUrl}/login?error=oauth_failed`           |
+| OAuth callback     | Explicit link failed                                   | `${clientUrl}/login?error=oauth_link_failed`      |
+| OAuth success      | Login (new or existing provider identity)              | `${clientUrl}/auth/callback`                      |
+| OAuth success      | Explicit link completed                                | `${clientUrl}/login?linked={provider}`            |
 
 ## Cookies and sessions
 
@@ -791,9 +831,9 @@ Provider details:
 State handling:
 
 1. `GET /auth/{provider}` generates 32 random bytes as a hex state value.
-2. The state is stored in the `oauth_state` cookie (`httpOnly`, `sameSite=lax`, path `${basePath}/auth`, 10 minutes, `secure` from config).
-3. The state is sent to the provider as the `state` query parameter.
-4. `GET /auth/{provider}/callback` compares the cookie with the query value. Missing or unequal values redirect to `${clientUrl}/login?error=oauth_state_mismatch`.
+2. `GET /auth/{provider}/link` requires a valid access cookie (`requireAuth`) and builds a signed state `link.<base64url payload>.<HMAC-SHA256>` using the JWT secret. The payload is bound to the authenticated user id, the provider, an expiry, and a random nonce; it is valid for 10 minutes.
+3. The state is stored in the `oauth_state` cookie (`httpOnly`, `sameSite=lax`, path `${basePath}/auth`, 10 minutes, `secure` from config) and sent to the provider as the `state` query parameter.
+4. `GET /auth/{provider}/callback` compares the cookie with the query value. Missing, unequal, or invalid/expired link state redirects to `${clientUrl}/login?error=oauth_state_mismatch`.
 5. On a match, the state cookie is cleared before the code exchange.
 
 The state cookie follows `cookies.secure`, which defaults to `NODE_ENV === 'production'`. OAuth therefore works over plain HTTP on a non-localhost development origin when `cookies.secure` is `false`; production deployments should keep it `true` and serve over HTTPS.
@@ -802,22 +842,23 @@ OAuth outcomes:
 
 | Outcome                                                                   | Redirect                                          |
 | ------------------------------------------------------------------------- | ------------------------------------------------- |
-| Success                                                                   | `${clientUrl}/auth/callback`                      |
-| State missing or mismatched                                               | `${clientUrl}/login?error=oauth_state_mismatch`   |
+| Login success                                                             | `${clientUrl}/auth/callback`                      |
+| Explicit link success                                                     | `${clientUrl}/login?linked={provider}`            |
+| State missing, mismatched, or invalid link state                          | `${clientUrl}/login?error=oauth_state_mismatch`   |
 | Provider not configured                                                   | `${clientUrl}/login?error={provider}_auth_failed` |
 | Provider returned an error, no code, or the token/profile exchange failed | `${clientUrl}/login?error={provider}_auth_failed` |
-| Core could not create or link the user                                    | `${clientUrl}/login?error=oauth_failed`           |
+| Login email already belongs to an account                                 | `${clientUrl}/login?error=oauth_account_exists`   |
+| Link failed (conflict, session changed, provider error)                   | `${clientUrl}/login?error=oauth_link_failed`      (except state mismatch) |
+| Other login failure (unverified/missing provider email, core failure)      | `${clientUrl}/login?error=oauth_failed`           |
 
-On success, the callback sets the access and refresh cookies with `sameSite=lax` and redirects to `${clientUrl}/auth/callback`.
+On login success, the callback sets the access and refresh cookies with `sameSite=lax` and redirects to `${clientUrl}/auth/callback`. On link success, core advances `tokenVersion` and revokes refresh tokens, so the callback clears both auth cookies and redirects to `${clientUrl}/login?linked={provider}`; the user signs in again.
 
 The profile passed to core contains `provider`, `profileId`, `email`, `displayName`, `avatar`, and `isEmailVerified`.
 
 - Google sets `isEmailVerified` to true only when an email is present and Google reports `email_verified: true`.
 - GitHub reads `/user/emails` and selects a verified primary address, falling back to any verified address. It ignores the unverified public email from `/user`. `isEmailVerified` is true when a verified email was found.
 
-Core only uses an OAuth email to link an existing account when `isEmailVerified` is true.
-
-When linking an existing local account, core changes the user's `provider` to the OAuth provider (`google` or `github`). After linking, the account can no longer use password login, password change, or password reset — it must sign in through the linked OAuth provider. If you need to preserve password auth on an existing account, do not let the OAuth flow auto-link by verified email; instead, present the user with their current session and offer an explicit linking step if desired.
+OAuth login never links by email automatically. A new OAuth account requires a provider-verified, non-synthetic email; if the verified email already belongs to an account, login redirects with `oauth_account_exists`. To add a provider to an existing account, sign in first and start the explicit link route (`/auth/google/link` or `/auth/github/link`). Linking attaches the provider identity without changing the account's `provider` field, so local password login keeps working; sessions are revoked and the owner receives a notification when `sendOAuthAccountLinked` is implemented. Starting a link while signed in requires an access token that passes the session version check.
 
 Provider requests time out after 10 seconds. Provider and core failures are logged through `logger` with the provider name, and the client receives a redirect rather than a JSON error.
 
@@ -833,7 +874,8 @@ Rate limiters are created from `rateLimits` merged over `defaultCredRateLimits`.
 | `forgotPassword` | 60 minutes | 3   | `POST /auth/forgot-password`                          |
 | `refresh`        | 15 minutes | 10  | `POST /auth/refresh`                                  |
 | `verifyEmail`    | 15 minutes | 10  | `GET /auth/verify-email/:token`                       |
-| `resetPassword`  | 15 minutes | 5   | `POST /auth/reset-password/:token`                    |
+| `resendVerification` | 15 minutes | 5 | `POST /auth/resend-verification`                    |
+| `resetPassword`  | 15 minutes | 5   | `POST /auth/reset-password`                           |
 | `logout`         | 15 minutes | 20  | `POST /auth/logout`                                   |
 | `oauth`          | 15 minutes | 10  | All OAuth routes                                      |
 | `profile`        | 15 minutes | 50  | Every `/profile/*` request                            |
@@ -875,7 +917,7 @@ const cred = await credExpress({
 });
 ```
 
-The factory is called once per limiter (12 total), so each limiter gets its own store instance. `express-rate-limit` rejects sharing a single store instance between multiple limiters. The `keyPrefix` values are stable per limiter (`auth`, `login`, `register`, `forgot-password`, `refresh`, `verify-email`, `reset-password`, `logout`, `oauth`, `profile`, `profile-update`, `health`), so Redis keys never collide across limiters.
+The factory is called once per limiter (13 total: the 12 route limiters plus `health`), so each limiter gets its own store instance. `express-rate-limit` rejects sharing a single store instance between multiple limiters. The `keyPrefix` values are stable per limiter (`auth`, `login`, `register`, `forgot-password`, `refresh`, `verify-email`, `resend-verification`, `reset-password`, `logout`, `oauth`, `profile`, `profile-update`, `health`), so Redis keys never collide across limiters.
 
 > **Note:** Rate-limit keys are based on `req.ip`. The router does not set `trust proxy`. If the app runs behind a proxy, set `app.set('trust proxy', ...)` on the host so limits and audit IPs see the client address rather than the proxy address.
 
@@ -883,16 +925,17 @@ The factory is called once per limiter (12 total), so each limiter gets its own 
 
 What the package does:
 
-- Rejects invalid configuration at startup, including a JWT secret shorter than 32 characters.
+- Rejects invalid configuration at startup, including a JWT secret shorter than 32 characters and malformed storage adapter capabilities.
 - Stores access and refresh tokens in `httpOnly` cookies. `secure` defaults to production and can be enabled explicitly; `sameSite` defaults to `strict`.
 - Uses `sameSite=lax` for OAuth state and OAuth callback cookies because those requests cross sites.
-- Generates a random 32-byte OAuth state value and verifies it against an `httpOnly` cookie.
-- Issues a double-submit CSRF token cookie and requires `X-CSRF-Token` on unsafe requests outside the session-creation routes.
+- Generates a random 32-byte OAuth state value for login and a signed user/provider-bound state for explicit linking; verifies both against an `httpOnly` cookie.
+- Verifies access tokens on protected routes and host guards against the stored user: the account must exist, be verified, and match the JWT `tokenVersion`, so password reset/change, explicit OAuth linking, and account deletion revoke existing access tokens.
+- Issues a double-submit CSRF token cookie and requires `X-CSRF-Token` on unsafe requests outside the five exact session/recovery exemptions.
 - Applies rate limits to every auth, profile, and health route.
 - Mounts `GET /health` before CSRF middleware, so health probes do not set CSRF cookies.
 - Forwards `req.ip` and the `user-agent` header to core for audit logging.
 - Returns a generic `500 Internal server error` for unhandled errors and does not include internal error details in the response.
-- Returns the canonical forgot-password message for unknown emails and email-send failures.
+- Returns the canonical forgot-password message for unknown emails and email-send failures, and the canonical resend-verification message for every outcome.
 
 What remains the host application's responsibility:
 
@@ -946,7 +989,9 @@ The 10 KB default JSON body limit applies to the whole mounted router. Increase 
 
 - **ESM-only.** The build produces `dist/index.mjs` and `dist/index.d.mts`; `exports` has no `require` condition.
 - **Manual base path.** `basePath` is not derived from `req.baseUrl`. You must pass the mount path or use the default `/api`.
-- **No email link construction.** The adapter passes the raw token to the email adapter; `basePath` is not used to build verification or reset links. With the bundled SMTP options, set `authPathPrefix` to match the mount path.
+- **Email links stay configurable.** The adapter passes the raw verification token to the email adapter and builds reset links from `core.passwordResetPageUrl`; with bundled SMTP options, set `authPathPrefix` to match the mount path for verification emails.
+- **OAuth linking requires shared JWT secrets.** Signed link state is verified with `jwtSecret`, so every process serving callbacks must share the same secret.
+- **Reset page is host-owned.** The client page must read the token from `#token=...` and submit it in the body of `POST /auth/reset-password`.
 - **OAuth routes always exist.** A provider that is not configured redirects to `${clientUrl}/login?error={provider}_auth_failed` instead of returning 404.
 - **Database option pass-through is narrow.** For `{ uri }` and `{ connection }`, only that property is passed to `@cred-kit/mongo-storage`; other properties on the same object are ignored.
 - **No configurable OAuth scopes, endpoints, or timeout.** Google and GitHub use fixed endpoints, scopes, and a 10-second timeout.
@@ -955,34 +1000,42 @@ The 10 KB default JSON body limit applies to the whole mounted router. Increase 
 - **Audit logs depend on the audit adapter.** Without one, writes are dropped and the audit route returns `503`.
 - **Separate token and cookie lifetimes.** `core.accessTokenExpiry` and `cookies.accessTokenMaxAgeMs` are independent, as are `core.refreshTokenTtlMs` and `cookies.refreshTokenMaxAgeMs`.
 - **JSON only.** The router mounts `express.json()` and `cookie-parser`; it does not mount a URL-encoded body parser.
+- **Health defaults to a liveness response.** Configure `health.check` to call your dependencies if you want the route to verify them; a rejected check returns `503`.
 - **Pre-1.0.** The public API may change between minor versions.
-- **Health check is liveness only** Currently health check is () => Promise.resolve().
-- **No email verification resend route** Currently no email verification resend controller or route present.
 
 ## Protecting your own routes
 
-`createAuthGuard` applies the same access-token verification the router uses to any host route. It reads the access-token cookie itself, so you do not need to mount `cookie-parser` first, and it sets `req.user` to the verified payload.
+`createAuthGuard` applies the same access-token verification and session-validity check the router uses to any host route. It reads the access-token cookie itself, so you do not need to mount `cookie-parser` first, and it sets `req.user` to the verified payload. You must supply either the `userDatabase` adapter or a custom `verifySession` callback.
 
 ```ts
 import express from 'express';
 import { createAuthGuard } from '@cred-kit/express';
+import { userDatabase } from './adapters.js';
 
 const app = express();
 
-app.get('/dashboard', createAuthGuard({ jwtSecret: process.env.JWT_SECRET! }), (req, res) => {
-  // req.user is typed as JWTPayload | undefined; the guard guarantees it here.
-  res.json({ id: req.user!.id, email: req.user!.email });
-});
+app.get(
+  '/dashboard',
+  createAuthGuard({ jwtSecret: process.env.JWT_SECRET!, userDatabase }),
+  (req, res) => {
+    // req.user is typed as JWTPayload | undefined; the guard guarantees it here.
+    res.json({ id: req.user!.id, email: req.user!.email });
+  }
+);
 ```
 
 Options:
 
-| Option       | Type     | Default   | Description                                                  |
-| ------------ | -------- | --------- | ------------------------------------------------------------ |
-| `jwtSecret`  | `string` | required  | HS256 signing secret; must be at least 32 characters         |
-| `cookieName` | `string` | `'token'` | Access-token cookie name, matching `cookies.accessTokenName` |
+| Option          | Type                                       | Default   | Description                                                                                  |
+| --------------- | ------------------------------------------ | --------- | -------------------------------------------------------------------------------------------- |
+| `jwtSecret`     | `string`                                   | required  | HS256 signing secret; must be at least 32 characters                                         |
+| `cookieName`    | `string`                                   | `'token'` | Access-token cookie name, matching `cookies.accessTokenName`                                 |
+| `userDatabase`  | `UserDatabaseAdapter`                      | —         | Checks that the user exists, is verified, and has the same `tokenVersion` as the token      |
+| `verifySession` | `(payload: JWTPayload) => Promise<boolean>` | —         | Custom revocation/session check; takes precedence if both it and `userDatabase` are supplied |
 
-Failure responses match the router's protected routes: a missing cookie returns `401 { success: false, message: 'Unauthorized', error: 'Unauthorized' }`, and an invalid, expired, or refresh-type token returns `401 { success: false, message: 'Invalid token', error: 'Invalid token' }`. The guard does not apply CSRF or rate limiting; mount those separately if your host routes need them.
+With no `userDatabase` and no `verifySession`, `createAuthGuard` throws `@cred-kit/express: "createAuthGuard" requires a "userDatabase" adapter or a "verifySession" function`. Storage errors during verification fail closed as `401 Invalid token`.
+
+Failure responses match the router's protected routes: a missing cookie returns `401 { success: false, message: 'Unauthorized', error: 'Unauthorized' }`, and an invalid, expired, refresh-type, deleted-user, unverified, or stale-version token returns `401 { success: false, message: 'Invalid token', error: 'Invalid token' }`. The guard does not apply CSRF or rate limiting; mount those separately if your host routes need them.
 
 `req.user` is a global augmentation of `Express.Request` with `JWTPayload | undefined`. If your application already augments `req.user` for another library, make sure the declarations are compatible.
 
@@ -1020,14 +1073,17 @@ import type {
   CredOAuthProviderConfig,
   CredCookieConfig,
   ResolvedCredCookieConfig,
+  CredHealthConfig,
   CredRateLimitRule,
   CredRateLimits,
   CredRateLimitsInput,
+  CredRateLimitStoreFactory,
   CredSameSite,
   CredErrorLogger,
   CredCoreDeps,
   CredCoreRuntime,
   CredAuthGuardOptions,
+  CredSessionVerifier,
   CredLocals,
   CredOAuthProvider,
   CredRequestContext,
@@ -1068,18 +1124,24 @@ The package augments the global Express request type with `user?: JWTPayload`. U
 | `@cred-kit/express: "jwtSecret" is required and must be a string`                        | Missing or non-string secret                                          | Pass `jwtSecret`                                                       |
 | `@cred-kit/express: "basePath" must start with "/"`                                      | Path does not start with a slash                                      | Use `/api`, `/v1`, or `/`                                              |
 | `@cred-kit/express: "cookieName" must be a non-empty string`                             | `createAuthGuard` received a blank cookie name                        | Omit it to use `token` or pass a real cookie name                      |
+| `@cred-kit/express: "createAuthGuard" requires a "userDatabase" adapter or a "verifySession" function` | Guard called without a session verifier             | Pass `userDatabase` or `verifySession`                                 |
 | `401 Unauthorized` on a host route using `createAuthGuard`                               | The access-token cookie is missing or has a different name            | Log in first; set `cookieName` to match `cookies.accessTokenName`      |
+| `401 Invalid token` after a password change, reset, link, or deletion                    | Access token is stale, user is deleted/unverified, or tokenVersion changed | Refresh/re-login; this is expected session revocation                  |
 | `@cred-kit/express: "clientUrl" must be an absolute URL`                                 | Value is not an absolute URL                                          | Use `https://app.example.com`                                          |
 | `@cred-kit/express: "clientUrl" must not contain a query string or fragment`             | URL includes `?` or `#`                                               | Pass only the base URL                                                 |
 | `@cred-kit/express: "cookies.sameSite" cannot be "none" while "cookies.secure" is false` | Cross-site cookies without HTTPS                                      | Set `cookies.secure: true`                                             |
 | `@cred-kit/express: "database" must provide MongoDB options ...`                         | Empty or unrecognized database object                                 | Pass `{ uri }`, `{ connection }`, or `{ user, refreshToken }`          |
 | `@cred-kit/express: "email" must provide email service options ...`                      | Missing `EMAIL_FROM`/`BACKEND_URL` or adapter methods                 | Pass both options or a full `EmailAdapter`                             |
 | `401 Refresh token not found.` after login                                               | Refresh cookie is missing or scoped to another path                   | Make the mount path match `basePath`; check cookie domain and `secure` |
-| Verification or reset link returns 404                                                   | `authPathPrefix` does not match the mount path                        | Set `email.authPathPrefix` to `${basePath}/auth`                       |
-| `401 Invalid token` on profile routes                                                    | Access cookie is missing, expired, or is not an access token          | Log in again or refresh                                                |
-| OAuth redirects to `...?error=oauth_state_mismatch`                                      | State cookie missing, expired, or path mismatch                       | Check `basePath`, cookie path, and the 10-minute window                |
+| Verification link returns 404                                                             | `authPathPrefix` does not match the mount path                        | Set `email.authPathPrefix` to `${basePath}/auth`                       |
+| Reset email opens the wrong page or 404                                                   | `core.passwordResetPageUrl` is unset or wrong                         | Set it to your absolute client reset page URL with no query/fragment  |
+| Reset page cannot find the token                                                          | Page reads a query parameter instead of the URL fragment              | Read `#token=...` from `window.location.hash` and POST it in the body  |
+| `401 Invalid token` on profile routes                                                    | Access cookie is missing, expired, user changed, or is not an access token | Log in again or refresh                                                |
+| OAuth redirects to `...?error=oauth_state_mismatch`                                      | State cookie missing, expired, path mismatch, or invalid link state   | Check `basePath`, `jwtSecret`, cookie path, and the 10-minute window   |
+| OAuth redirects to `...?error=oauth_account_exists`                                      | Provider's verified email belongs to an existing account              | Sign in to that account and use `/auth/{provider}/link`                |
+| OAuth redirects to `...?error=oauth_link_failed`                                         | Linking conflicted with another identity, session changed, or provider failed | Check `logger.error` output and the signed-in account                 |
 | OAuth redirects to `...?error=google_auth_failed` or `...?error=github_auth_failed`      | Provider not configured or provider exchange failed                   | Check credentials, callback URL, and logs                              |
-| OAuth redirects to `...?error=oauth_failed`                                              | Core could not create or link the user                                | Check `logger.error` output and adapter data                           |
+| OAuth redirects to `...?error=oauth_failed`                                              | Core could not create the user (including missing/unverified email)   | Check `logger.error` output, provider email verification, adapter data |
 | `429` with a plain-text body                                                             | A rate limit was exceeded                                             | Wait for the window or raise the rule                                  |
 | `503 Audit logging is not configured`                                                    | Prebuilt database adapters have no `audit`                            | Add an `AuditDatabaseAdapter`                                          |
 | `413 Request body too large`                                                             | Body exceeds `jsonBodyLimit`                                          | Send a smaller body or raise the limit                                 |
@@ -1106,10 +1168,10 @@ Verified in this checkout:
 - `pnpm --filter @cred-kit/express build` passes and produces `dist/index.mjs` (about 47 kB) and `dist/index.d.mts` (about 10 kB).
 - `pnpm --filter @cred-kit/express typecheck` passes.
 - `pnpm --filter @cred-kit/express lint` passes.
-- `pnpm --filter @cred-kit/express test` passes: **46 tests across 5 files** (`auth`, `guard`, `health`, `rate-limit`, `router`).
+- `pnpm --filter @cred-kit/express test` passes: **66 tests across 5 files** (`auth`, `guard`, `health`, `rate-limit`, `router`).
 - `pnpm --filter @cred-kit/express pack --dry-run` lists `dist/index.d.mts`, `dist/index.mjs`, `package.json`, and `README.md`.
 
-The tests are HTTP-level characterization tests built with Vitest and Supertest. They mount the real router on an Express app with in-memory core adapter fakes, so no MongoDB or SMTP connection is required. Coverage includes registration and verification, login and cookie attributes, refresh rotation, logout, CSRF enforcement, JSON body limits, `AuthError` and unknown-error mapping, router mounts and 404s, auth rate limiting, OAuth start redirects and state validation, the exported auth guard, authenticated profile access, health route, and rate-limit store factory.
+The tests are HTTP-level characterization tests built with Vitest and Supertest. They mount the real router on an Express app with in-memory core adapter fakes, so no MongoDB or SMTP connection is required. Coverage includes registration and verification, resend, login and cookie attributes, refresh rotation/version checks, logout, password reset, CSRF enforcement, JSON body limits, `AuthError` and unknown-error mapping, router mounts and 404s, auth rate limiting, OAuth start/redirect/state/link flows, the exported auth guard and session revocation checks, authenticated profile access, health route, and rate-limit store factory.
 
 Package scripts:
 

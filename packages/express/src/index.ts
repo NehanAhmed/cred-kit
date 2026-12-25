@@ -76,7 +76,7 @@ export type { CredCoreRuntime } from './runtime.js';
 
 export { createAuthGuard } from './middleware/auth.middleware.js';
 
-export type { CredAuthGuardOptions } from './middleware/auth.middleware.js';
+export type { CredAuthGuardOptions, CredSessionVerifier } from './middleware/auth.middleware.js';
 
 export type {
   CredCookieConfig,
@@ -86,6 +86,7 @@ export type {
   CredEmailServiceOptions,
   CredErrorLogger,
   CredExpressConfig,
+  CredHealthConfig,
   CredMongoStorageOptions,
   CredOAuthConfig,
   CredOAuthProviderConfig,

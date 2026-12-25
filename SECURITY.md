@@ -2,12 +2,14 @@
 
 ## Supported versions
 
-The published packages are pre-1.0. The current release line is `0.1.x`, and security fixes are
-made against it.
+The published packages are pre-1.0. The current release lines are `0.2.x` (`@cred-kit/core` and
+`@cred-kit/mongo-storage`) and `0.3.x` (`@cred-kit/smtp` and `@cred-kit/express`). Security fixes
+are made against these lines.
 
 | Version | Supported |
 |---|---|
-| `0.1.x` | Yes |
+| `0.2.x` | Yes |
+| `0.3.x` | Yes |
 | `< 0.1.0` | No |
 
 This policy covers the published packages:
@@ -17,8 +19,9 @@ This policy covers the published packages:
 - `@cred-kit/mongo-storage`
 - `@cred-kit/smtp`
 
-The private workspace packages and apps (`@cred-kit/shared`, `@cred-kit/config`,
-`apps/cred-testing`, and `apps/demo`) are not published and are not part of the supported release.
+The new `@cred-kit/adapter-conformance` test helper is also public but is not part of the runtime
+authentication release lines until it publishes. The private workspace apps (`apps/cred-testing`,
+`apps/demo`, and `apps/site`) are not published and are not part of the supported release.
 
 cred-kit runs inside a host application. The host owns TLS, CORS, security headers, proxy trust,
 secret storage, and the choice of cookie settings outside production. Vulnerabilities in those

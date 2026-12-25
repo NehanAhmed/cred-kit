@@ -2,16 +2,16 @@ import { generateAccessToken } from '@cred-kit/core';
 import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
-import rateLimit from 'express-rate-limit';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createAuthGuard } from '../middleware/auth.middleware.js';
-import { TEST_JWT_SECRET } from './fakes.js';
+import { buildUser, makeDeps, TEST_JWT_SECRET, type FakeUserDatabase } from './fakes.js';
 
 const USER = {
   id: 'user-1',
   email: 'johndoe@example.com',
-  username: 'johndoe'
+  username: 'johndoe',
+  tokenVersion: 0
 };
 
 /** Signs an HS256 token without pulling a JWT library into this package. */
@@ -28,25 +28,47 @@ const signTestToken = (payload: Record<string, unknown>): string => {
   return `${header}.${body}.${signature}`;
 };
 
-const buildGuardApp = (options: { cookieParser?: boolean } = {}): Express => {
+const buildGuardApp = (
+  userDatabase: FakeUserDatabase,
+  options: { cookieParser?: boolean; cookieName?: string } = {}
+): Express => {
   const app = express();
-
-  app.use(rateLimit({ windowMs: 60_000, limit: 1000 }));
 
   if (options.cookieParser) app.use(cookieParser());
 
-  app.get('/protected', createAuthGuard({ jwtSecret: TEST_JWT_SECRET }), (req, res) => {
-    res.json({ user: req.user });
-  });
+  app.get(
+    '/protected',
+    createAuthGuard({
+      jwtSecret: TEST_JWT_SECRET,
+      userDatabase,
+      ...(options.cookieName === undefined ? {} : { cookieName: options.cookieName })
+    }),
+    (req, res) => {
+      res.json({ user: req.user });
+    }
+  );
 
   return app;
 };
 
-const accessToken = (): string => generateAccessToken(USER, TEST_JWT_SECRET);
+const seededGuardApp = (
+  options: { cookieParser?: boolean; cookieName?: string } = {}
+): { app: Express; userDatabase: FakeUserDatabase } => {
+  const deps = makeDeps();
+  deps.users.users.push(buildUser({ isVerified: true, tokenVersion: 0 }, USER.id));
+
+  return {
+    app: buildGuardApp(deps.users, options),
+    userDatabase: deps.users
+  };
+};
+
+const accessToken = (overrides: Partial<typeof USER> = {}): string =>
+  generateAccessToken({ ...USER, ...overrides }, TEST_JWT_SECRET);
 
 describe('createAuthGuard', () => {
   it('attaches the verified payload to req.user without cookie-parser', async () => {
-    const app = buildGuardApp();
+    const { app } = seededGuardApp();
 
     const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
 
@@ -58,7 +80,7 @@ describe('createAuthGuard', () => {
   });
 
   it('attaches the verified payload when cookie-parser is mounted', async () => {
-    const app = buildGuardApp({ cookieParser: true });
+    const { app } = seededGuardApp({ cookieParser: true });
 
     const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
 
@@ -67,7 +89,7 @@ describe('createAuthGuard', () => {
   });
 
   it('returns the standard 401 envelope when the cookie is missing', async () => {
-    const app = buildGuardApp();
+    const { app } = seededGuardApp();
 
     const response = await request(app).get('/protected');
 
@@ -80,7 +102,7 @@ describe('createAuthGuard', () => {
   });
 
   it('returns 401 Invalid token for a malformed token', async () => {
-    const app = buildGuardApp();
+    const { app } = seededGuardApp();
 
     const response = await request(app).get('/protected').set('Cookie', 'token=not-a-jwt');
 
@@ -93,7 +115,7 @@ describe('createAuthGuard', () => {
   });
 
   it('returns 401 Invalid token for a refresh-type token', async () => {
-    const app = buildGuardApp();
+    const { app } = seededGuardApp();
     const refreshToken = signTestToken({
       ...USER,
       tokenType: 'refresh',
@@ -107,7 +129,7 @@ describe('createAuthGuard', () => {
   });
 
   it('returns 401 Invalid token for an expired token', async () => {
-    const app = buildGuardApp();
+    const { app } = seededGuardApp();
     const expired = signTestToken({
       ...USER,
       tokenType: 'access',
@@ -120,16 +142,56 @@ describe('createAuthGuard', () => {
     expect(response.body.message).toBe('Invalid token');
   });
 
+  it('rejects a token whose user no longer exists', async () => {
+    const deps = makeDeps();
+    const app = buildGuardApp(deps.users);
+
+    const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+
+    expect(response.status).toBe(401);
+    expect(response.body.message).toBe('Invalid token');
+  });
+
+  it('rejects an unverified user even with a valid token', async () => {
+    const deps = makeDeps();
+    deps.users.users.push(buildUser({ isVerified: false, tokenVersion: 0 }, USER.id));
+    const app = buildGuardApp(deps.users);
+
+    const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+
+    expect(response.status).toBe(401);
+    expect(response.body.message).toBe('Invalid token');
+  });
+
+  it('rejects a token whose tokenVersion no longer matches the user', async () => {
+    const deps = makeDeps();
+    deps.users.users.push(buildUser({ isVerified: true, tokenVersion: 1 }, USER.id));
+    const app = buildGuardApp(deps.users);
+
+    const stale = await request(app)
+      .get('/protected')
+      .set('Cookie', `token=${accessToken({ tokenVersion: 0 })}`);
+    expect(stale.status).toBe(401);
+    expect(stale.body.message).toBe('Invalid token');
+
+    const current = await request(app)
+      .get('/protected')
+      .set('Cookie', `token=${accessToken({ tokenVersion: 1 })}`);
+    expect(current.status).toBe(200);
+  });
+
+  it('fails closed when the user lookup throws', async () => {
+    const { app, userDatabase } = seededGuardApp();
+    vi.spyOn(userDatabase, 'findOne').mockRejectedValue(new Error('storage down'));
+
+    const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+
+    expect(response.status).toBe(401);
+    expect(response.body.message).toBe('Invalid token');
+  });
+
   it('honours a custom cookie name', async () => {
-    const app = express();
-    app.use(rateLimit({ windowMs: 60_000, limit: 1000 }));
-    app.get(
-      '/protected',
-      createAuthGuard({ jwtSecret: TEST_JWT_SECRET, cookieName: 'access' }),
-      (req, res) => {
-        res.json({ user: req.user });
-      }
-    );
+    const { app } = seededGuardApp({ cookieName: 'access' });
 
     await request(app).get('/protected').set('Cookie', `access=${accessToken()}`).expect(200);
 
@@ -138,6 +200,33 @@ describe('createAuthGuard', () => {
       .set('Cookie', `token=${accessToken()}`);
 
     expect(wrongCookie.status).toBe(401);
+    expect(wrongCookie.body.message).toBe('Unauthorized');
+  });
+
+  it('supports a custom verifySession checker without a userDatabase', async () => {
+    const verifySession = vi.fn(async (payload: { id: string }) => payload.id === USER.id);
+    const app = express();
+    app.get(
+      '/protected',
+      createAuthGuard({ jwtSecret: TEST_JWT_SECRET, verifySession }),
+      (req, res) => {
+        res.json({ user: req.user });
+      }
+    );
+
+    const allowed = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+    expect(allowed.status).toBe(200);
+    expect(verifySession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER.id, tokenVersion: 0 })
+    );
+
+    verifySession.mockResolvedValueOnce(false);
+    const denied = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+    expect(denied.status).toBe(401);
+
+    verifySession.mockRejectedValueOnce(new Error('revocation store down'));
+    const errored = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+    expect(errored.status).toBe(401);
   });
 
   it('rejects a missing or short secret at creation time', () => {
@@ -150,5 +239,20 @@ describe('createAuthGuard', () => {
     expect(() => createAuthGuard({ jwtSecret: TEST_JWT_SECRET, cookieName: '  ' })).toThrow(
       /cookieName/
     );
+  });
+
+  it('requires either userDatabase or verifySession', () => {
+    expect(() => createAuthGuard({ jwtSecret: TEST_JWT_SECRET })).toThrow(
+      /userDatabase.*verifySession/
+    );
+  });
+
+  it('rejects an adapter that does not satisfy the storage contract', () => {
+    expect(() =>
+      createAuthGuard({
+        jwtSecret: TEST_JWT_SECRET,
+        userDatabase: { findOne: async () => null } as never
+      })
+    ).toThrow(/capabilities/);
   });
 });

@@ -34,6 +34,19 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    verificationSentAt: {
+      type: Date,
+      default: null
+    },
+    unverifiedExpiresAt: {
+      type: Date,
+      default: null
+    },
     verificationToken: {
       type: String,
       default: null
@@ -111,6 +124,13 @@ userSchema.index(
 );
 userSchema.index({ googleId: 1 }, { unique: true, sparse: true });
 userSchema.index({ githubId: 1 }, { unique: true, sparse: true });
+userSchema.index(
+  { unverifiedExpiresAt: 1 },
+  {
+    expireAfterSeconds: 0,
+    partialFilterExpression: { isVerified: false }
+  }
+);
 
 userSchema.pre('save', async function () {
   if (this.provider === 'local' && !this.password) {

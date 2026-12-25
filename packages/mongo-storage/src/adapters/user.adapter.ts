@@ -1,5 +1,6 @@
 import {
   DuplicateKeyError,
+  REQUIRED_ADAPTER_CAPABILITIES,
   type CreateUserInput,
   type User,
   type UserDatabaseAdapter,
@@ -38,7 +39,11 @@ const toUser = (value: unknown): User => {
     throw new Error('Cannot map a user document without an _id');
   }
 
-  return { ...rest, id: String(_id) } as User;
+  return {
+    ...rest,
+    id: String(_id),
+    tokenVersion: typeof rest.tokenVersion === 'number' ? rest.tokenVersion : 0
+  } as User;
 };
 
 const toUserOrNull = (value: unknown): User | null =>
@@ -104,6 +109,7 @@ const duplicateKeyField = (error: MongoErrorLike): string | undefined => {
 
 export const createUserAdapter = (UserModel: MongooseModel): UserDatabaseAdapter => {
   return {
+    capabilities: REQUIRED_ADAPTER_CAPABILITIES,
     findOne: async (filter) => {
       const document = await UserModel.findOne(buildUserFilter(filter))
         .setOptions({ strictQuery: false })

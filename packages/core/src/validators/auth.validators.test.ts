@@ -5,7 +5,8 @@ import {
   passwordForgotSchema,
   passwordResetSchema,
   profileSchema,
-  passwordChangeSchema
+  passwordChangeSchema,
+  resendVerificationSchema
 } from './auth.validators.js';
 
 const validRegistration = {
@@ -25,9 +26,7 @@ describe('registerSchema', () => {
   });
 
   it('rejects a short username (< 3)', () => {
-    expect(registerSchema.safeParse({ ...validRegistration, username: 'ab' }).success).toBe(
-      false
-    );
+    expect(registerSchema.safeParse({ ...validRegistration, username: 'ab' }).success).toBe(false);
   });
 
   it('rejects a long username (> 30)', () => {
@@ -47,8 +46,10 @@ describe('registerSchema', () => {
   });
 
   it('rejects a long password (> 30)', () => {
-    expect(registerSchema.safeParse({ ...validRegistration, password: '12345678901234567890123456789A' }))
-  })
+    expect(
+      registerSchema.safeParse({ ...validRegistration, password: '12345678901234567890123456789A' })
+    );
+  });
 
   it('rejects a password without an uppercase letter', () => {
     expect(
@@ -113,24 +114,50 @@ describe('passwordForgotSchema', () => {
 });
 
 describe('passwordResetSchema', () => {
-  it('accepts a strong password', () => {
-    expect(passwordResetSchema.safeParse({ password: 'Password123' }).success).toBe(true);
+  it('accepts a reset token and strong password', () => {
+    expect(
+      passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'Password123' }).success
+    ).toBe(true);
+  });
+
+  it('rejects a missing or empty token', () => {
+    expect(passwordResetSchema.safeParse({ password: 'Password123' }).success).toBe(false);
+    expect(passwordResetSchema.safeParse({ token: '', password: 'Password123' }).success).toBe(
+      false
+    );
   });
 
   it('rejects a password shorter than 8 characters', () => {
-    expect(passwordResetSchema.safeParse({ password: 'Ab1' }).success).toBe(false);
+    expect(passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'Ab1' }).success).toBe(
+      false
+    );
   });
 
   it('rejects a password without an uppercase letter', () => {
-    expect(passwordResetSchema.safeParse({ password: 'password123' }).success).toBe(false);
+    expect(
+      passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'password123' }).success
+    ).toBe(false);
   });
 
   it('rejects a password without a digit', () => {
-    expect(passwordResetSchema.safeParse({ password: 'Passworddd' }).success).toBe(false);
+    expect(
+      passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'Passworddd' }).success
+    ).toBe(false);
   });
 
   it('rejects a missing password', () => {
-    expect(passwordResetSchema.safeParse({}).success).toBe(false);
+    expect(passwordResetSchema.safeParse({ token: 'lookup.secret' }).success).toBe(false);
+  });
+});
+
+describe('resendVerificationSchema', () => {
+  it('accepts a valid email', () => {
+    expect(resendVerificationSchema.safeParse({ email: 'test@example.com' }).success).toBe(true);
+  });
+
+  it('rejects an invalid or missing email', () => {
+    expect(resendVerificationSchema.safeParse({ email: 'not-an-email' }).success).toBe(false);
+    expect(resendVerificationSchema.safeParse({}).success).toBe(false);
   });
 });
 

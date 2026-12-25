@@ -22,10 +22,10 @@ export type emailServiceOptions = smtpOptions &
     /** Public base URL used to build verification and reset links. */
     BACKEND_URL: string;
     /**
-     * Public path prefix for the auth routes, used in verification and reset
-     * links. Defaults to `/api/auth`. It must match the path where the host
-     * mounts the router; it is configured independently of the express
-     * adapter's `basePath`.
+     * Public path prefix for the auth routes, used in verification links.
+     * Defaults to `/api/auth`. It must match the path where the host mounts the
+     * router; it is configured independently of the express adapter's
+     * `basePath`. Password-reset links are built by core/client configuration.
      */
     authPathPrefix?: string;
     /** IANA time zone used for the reset-link expiry. Defaults to `UTC`. */

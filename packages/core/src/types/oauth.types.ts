@@ -18,9 +18,8 @@ export interface FindOrCreateOAuthUserInput {
   displayName?: string;
   avatar?: string;
   /**
-   * Whether the provider has verified ownership of `email`. Email-based
-   * linking is only allowed when this is true; unverified addresses must go
-   * through a separate authenticated link flow or a new account.
+   * Whether the provider has verified ownership of `email`. Creating or
+   * identifying an account requires a provider-verified, non-synthetic email.
    */
   isEmailVerified: boolean;
 }
@@ -29,6 +28,8 @@ export interface OAuthCallbackInput {
   user?: OAuthUser | null;
   /** The provider used for the current login, which may differ from the linked account's stored provider. */
   provider: 'google' | 'github';
+  /** Provider subject id that must match the stored identity before issuing tokens. */
+  profileId: string;
 }
 
 export interface OAuthCallbackResult {

@@ -16,3 +16,12 @@ export const passwordReset = (resetLink: string, expiresAt: string) => {
         <p>This link will expire at ${expiresAt}</p>
     `;
 };
+
+export const oauthAccountLinked = (provider: string) => {
+  return `
+        <h1>cred-kit</h1>
+        <p>Hi,</p>
+        <p>Your ${provider} account was just linked to your cred-kit account.</p>
+        <p>If you did not make this change, reset your password and contact support immediately.</p>
+    `;
+};

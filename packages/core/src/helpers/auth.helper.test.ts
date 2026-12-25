@@ -101,7 +101,7 @@ describe('generateRefreshTokenData', () => {
 describe('generateAccessToken + verifyAccessToken round trip', () => {
   it('verifies a token it generated and returns the payload', () => {
     const token = generateAccessToken(
-      { id: 'user-1', email: 'user@example.com', username: 'user' },
+      { id: 'user-1', email: 'user@example.com', username: 'user', tokenVersion: 3 },
       TEST_JWT_SECRET
     );
     const payload = verifyAccessToken(token, TEST_JWT_SECRET);
@@ -110,7 +110,8 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
       id: 'user-1',
       email: 'user@example.com',
       username: 'user',
-      tokenType: 'access'
+      tokenType: 'access',
+      tokenVersion: 3
     });
     expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
@@ -132,7 +133,7 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
 
   it('throws INVALID_TOKEN when signed with a different secret', () => {
     const token = generateAccessToken(
-      { id: 'user-1', email: 'user@example.com', username: 'user' },
+      { id: 'user-1', email: 'user@example.com', username: 'user', tokenVersion: 0 },
       'another-jwt-secret-0123456789abcdef-0123456789abcdef'
     );
 
@@ -140,6 +141,26 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
       code: 'INVALID_TOKEN',
       statusCode: 401
     });
+  });
+
+  it('rejects a token without a non-negative integer tokenVersion', () => {
+    for (const tokenVersion of [undefined, -1, 1.5, '0']) {
+      const token = jwt.sign(
+        {
+          id: 'user-1',
+          email: 'user@example.com',
+          username: 'user',
+          tokenType: 'access',
+          tokenVersion
+        },
+        TEST_JWT_SECRET
+      );
+
+      expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {
+        code: 'INVALID_TOKEN',
+        statusCode: 401
+      });
+    }
   });
 
   it('throws INVALID_TOKEN for an expired token', () => {

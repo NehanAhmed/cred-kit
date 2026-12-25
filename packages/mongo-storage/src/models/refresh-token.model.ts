@@ -31,6 +31,10 @@ const refreshTokenSchema = new mongoose.Schema(
     consumed: {
       type: Boolean,
       default: false
+    },
+    tokenVersion: {
+      type: Number,
+      default: null
     }
   },
   { timestamps: true }
