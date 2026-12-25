@@ -67,18 +67,18 @@
     "@cred-kit/core": "workspace:*"
   },
   "peerDependencies": {
-    "mongoose": "^9.11.4"
+    "mongoose": "^9.13.6"
   },
   "devDependencies": {
     "@cred-kit/adapter-conformance": "workspace:*",
     "@cred-kit/core": "workspace:*",
-    "@types/node": "^26.6.6",
-    "eslint": "^10.15.0",
-    "mongoose": "^9.11.4",
-    "mongodb-memory-server": "^11.2.0",
-    "tsdown": "^0.23.7",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.72.2",
-    "vitest": "^5.1.0"
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "mongoose": "^9.13.6",
+    "mongodb-memory-server": "^12.1.0",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   }
 }
