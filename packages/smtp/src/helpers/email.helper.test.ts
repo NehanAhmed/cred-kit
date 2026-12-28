@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEmailAdapter, type EmailSender, type OutboundEmail } from './email.helper.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const BACKEND_URL = 'https://api.example.com';
 const EMAIL_FROM = 'no-reply@example.com';
@@ -191,6 +195,90 @@ describe('createEmailAdapter', () => {
     const { send } = createCapturingSender();
 
     expect(() => createEmailAdapter(send, { EMAIL_FROM: '  ', BACKEND_URL })).toThrow(/EMAIL_FROM/);
+  });
+
+  it('accepts a single address with a display name', async () => {
+    const { adapter, sent } = buildAdapter({
+      EMAIL_FROM: 'Cred Kit <no-reply@example.com>'
+    });
+
+    await adapter.sendEmailVerification('user@example.com', 'raw-token');
+
+    expect(sent[0].from).toBe('Cred Kit <no-reply@example.com>');
+  });
+
+  it.each([
+    ['CRLF header injection', 'no-reply@example.com\r\nBcc: evil@example.com', /control/],
+    ['control characters', 'no-reply@example.com\u0000', /control/],
+    ['multiple addresses', 'a@example.com, b@example.com', /exactly one/],
+    ['multiple angle addresses', 'A <a@example.com>, B <b@example.com>', /exactly one/],
+    ['invalid address', 'not-an-email', /valid single email/],
+    ['unmatched bracket', 'Cred <no-reply@example.com', /exactly one/]
+  ])('rejects an invalid EMAIL_FROM: %s', (_label, from, expected) => {
+    const { send } = createCapturingSender();
+
+    expect(() => createEmailAdapter(send, { EMAIL_FROM: from, BACKEND_URL })).toThrow(expected);
+  });
+
+  it('forwards idempotency keys for verification and reset emails', async () => {
+    const { adapter, sent } = buildAdapter();
+
+    await adapter.sendEmailVerification('user@example.com', 'raw-token', {
+      idempotencyKey: 'req-1:verify'
+    });
+    await adapter.sendPasswordReset('user@example.com', resetUrl(), {
+      idempotencyKey: 'req-2:reset'
+    });
+
+    expect(sent[0].idempotencyKey).toBe('req-1:verify');
+    expect(sent[1].idempotencyKey).toBe('req-2:reset');
+  });
+
+  it('sends security notification emails and forwards their idempotency keys', async () => {
+    const { adapter, sent } = buildAdapter();
+
+    await adapter.sendPasswordChanged?.('user@example.com', { idempotencyKey: 'req-pw' });
+    await adapter.sendPasswordResetCompleted?.('user@example.com');
+    await adapter.sendAccountDeleted?.('user@example.com', { idempotencyKey: 'req-del' });
+    await adapter.sendNewLogin?.(
+      'user@example.com',
+      { ip: '1.2.3.4', userAgent: 'Test Agent' },
+      { idempotencyKey: 'req-login' }
+    );
+
+    expect(sent.map((message) => message.subject)).toEqual([
+      'Password Changed',
+      'Password Reset Completed',
+      'Account Deleted',
+      'New Login'
+    ]);
+    expect(sent.map((message) => message.to)).toEqual([
+      'user@example.com',
+      'user@example.com',
+      'user@example.com',
+      'user@example.com'
+    ]);
+    expect(sent.map((message) => message.idempotencyKey)).toEqual([
+      'req-pw',
+      undefined,
+      'req-del',
+      'req-login'
+    ]);
+    expect(sent[3].html).toContain('1.2.3.4');
+    expect(sent[3].html).toContain('Test Agent');
+  });
+
+  it('derives the displayed reset expiry from resetTokenTtlMs', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    const oneHour = buildAdapter({ timeZone: 'UTC' });
+    await oneHour.adapter.sendPasswordReset('user@example.com', resetUrl());
+    expect(oneHour.sent[0].html).toMatch(/Jan 1, 2026, 1:00\s*AM UTC/);
+
+    const twoHours = buildAdapter({ timeZone: 'UTC', resetTokenTtlMs: 2 * 60 * 60 * 1000 });
+    await twoHours.adapter.sendPasswordReset('user@example.com', resetUrl());
+    expect(twoHours.sent[0].html).toMatch(/Jan 1, 2026, 2:00\s*AM UTC/);
   });
 
   it('rejects an unknown time zone instead of silently using the server zone', () => {

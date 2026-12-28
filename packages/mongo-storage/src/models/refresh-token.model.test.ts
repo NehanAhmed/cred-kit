@@ -43,6 +43,14 @@ describe('getRefreshModel', () => {
     expect(getRefreshModel(database.connection)).toBe(RefreshToken);
   });
 
+  it('rejects a host model that collides with a cred-kit model name', () => {
+    database.connection.model('HostCollisionRefresh', new mongoose.Schema({ marker: String }));
+
+    expect(() =>
+      getRefreshModel(database.connection, 'HostCollisionRefresh', 'HostCollisionRefreshTokens')
+    ).toThrow(/incompatible schema/);
+  });
+
   it('honours an explicit model name and collection', () => {
     const CustomRefreshToken = getRefreshModel(
       database.connection,

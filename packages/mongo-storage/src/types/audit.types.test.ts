@@ -15,7 +15,12 @@ describe('AUDIT_ACTIONS', () => {
       'oauth_login',
       'profile_update',
       'password_change',
-      'account_deletion'
+      'account_deletion',
+      'csrf_failure',
+      'rate_limit_blocked',
+      'oauth_state_mismatch',
+      'invalid_token',
+      'authorization_failure'
     ]);
   });
 

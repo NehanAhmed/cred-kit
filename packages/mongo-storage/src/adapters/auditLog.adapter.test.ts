@@ -48,6 +48,7 @@ describe('createAuditAdapter', () => {
       ip: null,
       userAgent: null,
       provider: null,
+      requestId: null,
       metadata: null,
       createdAt: now,
       updatedAt: now,
@@ -235,6 +236,7 @@ describe('createAuditAdapter', () => {
           ip: null,
           userAgent: null,
           provider: null,
+          requestId: null,
           metadata: null,
           createdAt: new Date(Date.now() + index),
           updatedAt: new Date()
@@ -256,6 +258,7 @@ describe('createAuditAdapter', () => {
           ip: null,
           userAgent: null,
           provider: null,
+          requestId: null,
           metadata: null,
           createdAt: new Date(Date.now() + index),
           updatedAt: new Date()
@@ -320,6 +323,32 @@ describe('createAuditAdapter', () => {
       await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
 
       await expect(adapter.count({ user: userTwo })).resolves.toBe(0);
+    });
+  });
+
+  describe('deleteMany', () => {
+    it('deletes only the logs for one user', async () => {
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: new mongoose.Types.ObjectId(userTwo) });
+      await insertLog({ user: null, action: 'register' });
+
+      await adapter.deleteMany({ user: userOne });
+
+      await expect(adapter.count({ user: userOne })).resolves.toBe(0);
+      await expect(adapter.count({ user: userTwo })).resolves.toBe(1);
+      await expect(adapter.count({ user: null })).resolves.toBe(1);
+      await expect(adapter.count({})).resolves.toBe(2);
+    });
+
+    it('deletes anonymous logs when filtering by null user', async () => {
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: null, action: 'register' });
+
+      await adapter.deleteMany({ user: null });
+
+      await expect(adapter.count({ user: null })).resolves.toBe(0);
+      await expect(adapter.count({})).resolves.toBe(1);
     });
   });
 });

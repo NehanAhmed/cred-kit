@@ -5,7 +5,8 @@ import {
   passwordResetSchema,
   profileSchema,
   registerSchema,
-  resendVerificationSchema
+  resendVerificationSchema,
+  sanitizeErrorForLog
 } from '@cred-kit/core';
 import cookieParser from 'cookie-parser';
 import express, { type Router } from 'express';
@@ -17,7 +18,9 @@ import { sendError, sendSuccess } from './helpers/api.helper.js';
 import { createRequireAuth } from './middleware/auth.middleware.js';
 import { createCsrfProtection } from './middleware/csrf.middleware.js';
 import { createErrorHandler } from './middleware/error.middleware.js';
+import { createOriginProtection } from './middleware/origin.middleware.js';
 import { createHealthLimiter, createRateLimiters } from './middleware/rate-limit.middleware.js';
+import { createRequestIdMiddleware } from './middleware/request-id.middleware.js';
 import { validate } from './middleware/validate.middleware.js';
 import type { CredCoreDeps, CredLocals } from './types.js';
 
@@ -31,8 +34,12 @@ export const createRouter = (config: ResolvedCredExpressConfig, deps: CredCoreDe
   const profile = createProfileController(config, deps);
   const oauth = createOAuthController(config, deps);
 
-  const limiters = createRateLimiters(config.rateLimits, config.rateLimitStoreFactory);
-  const requireAuth = createRequireAuth(config, deps.userDatabase);
+  const auditDeps = {
+    auditDatabase: deps.auditDatabase,
+    logger: deps.logger ?? config.logger
+  };
+  const limiters = createRateLimiters(config.rateLimits, config.rateLimitStoreFactory, auditDeps);
+  const requireAuth = createRequireAuth(config, deps.userDatabase, auditDeps);
 
   const authRouter = express.Router();
 
@@ -91,23 +98,32 @@ export const createRouter = (config: ResolvedCredExpressConfig, deps: CredCoreDe
 
   const router = express.Router();
 
+  router.use(createRequestIdMiddleware());
   router.use(express.json({ limit: config.jsonBodyLimit }));
   router.use(cookieParser());
 
   if (config.health.enabled) {
-    const healthLimiter = createHealthLimiter(config.health, config.rateLimitStoreFactory);
+    const healthLimiter = createHealthLimiter(
+      config.health,
+      config.rateLimitStoreFactory,
+      auditDeps
+    );
     router.get('/health', healthLimiter, async (req, res) => {
       try {
         await config.health.check();
         sendSuccess(res, { status: 'ok' }, 'Service is healthy');
       } catch (error) {
-        config.logger.error(error);
+        config.logger.error(
+          '@cred-kit/express: health check failed',
+          sanitizeErrorForLog(error, { requestId: req.credRequestId })
+        );
         sendError(res, 'Service Unavailable', 503, { status: 'unavailable' });
       }
     });
   }
 
-  router.use(createCsrfProtection(config));
+  router.use(createOriginProtection(config, auditDeps));
+  router.use(createCsrfProtection(config, auditDeps));
   router.use('/auth', authRouter);
   router.use('/profile', profileRouter);
   router.use(createErrorHandler(config));

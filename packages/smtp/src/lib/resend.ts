@@ -64,6 +64,7 @@ export const createResendSender = (options: resendOptions): ResendSender => {
       await client.request<{ id?: string }>({
         method: 'POST',
         path: '/emails',
+        idempotencyKey: message.idempotencyKey,
         body: {
           from: message.from,
           to: message.to,

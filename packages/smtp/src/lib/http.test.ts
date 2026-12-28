@@ -180,10 +180,62 @@ describe('createHttpClient', () => {
     await expect(client.request({ method: 'GET', path: '/domains' })).resolves.toBeUndefined();
   });
 
+  it('allows plain HTTP only for loopback base URLs', async () => {
+    const localhost = createClient([jsonResponse({ data: [] })], {
+      baseUrl: 'http://localhost:4000'
+    });
+    await localhost.client.request({ method: 'GET', path: '/domains' });
+    expect(localhost.calls[0].url).toBe('http://localhost:4000/domains');
+
+    const loopback = createClient([jsonResponse({ data: [] })], {
+      baseUrl: 'http://127.0.0.1:4000'
+    });
+    await loopback.client.request({ method: 'GET', path: '/domains' });
+    expect(loopback.calls[0].url).toBe('http://127.0.0.1:4000/domains');
+
+    expect(() =>
+      createHttpClient({
+        provider: 'Resend',
+        apiKey: API_KEY,
+        baseUrl: 'http://api.example.com'
+      })
+    ).toThrow(/https/);
+  });
+
+  it('bounds a hostile provider error body before truncating the message', async () => {
+    const { client } = createClient([
+      () => new Response('x'.repeat(20_000), { status: 400, statusText: 'Bad Request' })
+    ]);
+
+    const error = await client
+      .request({ method: 'POST', path: '/emails', body: {} })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(EmailApiError);
+    const message = (error as Error).message;
+    expect(message).toContain('failed with 400 Bad Request');
+    expect(message.endsWith('...')).toBe(true);
+    expect(message.length).toBeLessThan(400);
+  });
+
+  it('forwards a sanitized caller-supplied idempotency key', async () => {
+    const { client, calls } = createClient([jsonResponse({ id: 'message-5' })]);
+
+    await client.request({
+      method: 'POST',
+      path: '/emails',
+      body: {},
+      idempotencyKey: 'req-1:verify email!'
+    });
+
+    expect(headersOf(calls[0].init)['Idempotency-Key']).toBe('req-1:verifyemail');
+  });
+
   it.each([
     ['blank API key', { apiKey: '   ' }, /API key/],
     ['relative base URL', { baseUrl: 'api.example.com' }, /base URL/],
-    ['non http base URL', { baseUrl: 'ftp://api.example.com' }, /http or https/],
+    ['non-https base URL', { baseUrl: 'ftp://api.example.com' }, /https/],
+    ['plain HTTP remote base URL', { baseUrl: 'http://api.example.com' }, /https/],
     ['base URL with query', { baseUrl: 'https://api.example.com/?tenant=cred' }, /query string/],
     ['invalid attempt count', { retry: { maxAttempts: 0 } }, /maxAttempts/],
     ['invalid initial delay', { retry: { initialDelayMs: -1 } }, /initialDelayMs/]

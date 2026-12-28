@@ -49,6 +49,53 @@ const toUser = (value: unknown): User => {
 const toUserOrNull = (value: unknown): User | null =>
   value === null || value === undefined ? null : toUser(value);
 
+/**
+ * Fields a caller may write through the storage adapter. Both create and
+ * update paths copy only these keys, so unexpected input can never reach the
+ * database even if the Mongoose schema is later relaxed.
+ */
+const USER_WRITABLE_FIELDS = [
+  'username',
+  'email',
+  'password',
+  'bio',
+  'phoneNumber',
+  'gender',
+  'isVerified',
+  'tokenVersion',
+  'verificationSentAt',
+  'verificationSendCount',
+  'verificationSendWindowAt',
+  'unverifiedExpiresAt',
+  'verificationToken',
+  'verificationTokenExpires',
+  'verificationTokenLookup',
+  'resetPasswordToken',
+  'resetPasswordExpires',
+  'resetPasswordTokenLookup',
+  'resetPasswordSentAt',
+  'resetPasswordSendCount',
+  'resetPasswordSendWindowAt',
+  'googleId',
+  'githubId',
+  'provider',
+  'avatar',
+  'loginAttempts',
+  'lockoutUntil',
+  'lastLogin',
+  'lastIp'
+] as const;
+
+const pickUserWritableFields = (input: Record<string, unknown>): Record<string, unknown> => {
+  const picked: Record<string, unknown> = {};
+  for (const field of USER_WRITABLE_FIELDS) {
+    if (input[field] !== undefined) {
+      picked[field] = input[field];
+    }
+  }
+  return picked;
+};
+
 const omitUndefined = (input: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 
@@ -84,8 +131,8 @@ const buildUserCondition = (condition: UserQuery): Record<string, unknown> => {
  * paths below, so clearing the password must be impossible here too.
  */
 const buildUserUpdate = (updates: Partial<User>): Record<string, unknown> => {
-  const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, password, ...rest } = updates;
-  const clean = omitUndefined(rest as Record<string, unknown>);
+  const { password, ...rest } = updates;
+  const clean = pickUserWritableFields(rest as Record<string, unknown>);
 
   if (typeof password === 'string' && password.length > 0) {
     clean.password = password;
@@ -113,6 +160,7 @@ export const createUserAdapter = (UserModel: MongooseModel): UserDatabaseAdapter
     findOne: async (filter) => {
       const document = await UserModel.findOne(buildUserFilter(filter))
         .setOptions({ strictQuery: false })
+        .collation({ locale: 'en', strength: 2 })
         .lean()
         .exec();
 
@@ -121,11 +169,7 @@ export const createUserAdapter = (UserModel: MongooseModel): UserDatabaseAdapter
 
     create: async (user: CreateUserInput) => {
       try {
-        // The core contract includes token lookup fields that are not
-        // necessarily present in every schema revision. Writing with
-        // `strict: false` keeps those fields persisted without the
-        // adapter having to know the host application's schema.
-        const document = new UserModel(user, undefined, { strict: false });
+        const document = new UserModel(pickUserWritableFields(user as Record<string, unknown>));
         const saved = await document.save();
         return toUser(saved);
       } catch (error) {
@@ -146,7 +190,7 @@ export const createUserAdapter = (UserModel: MongooseModel): UserDatabaseAdapter
         const document = await UserModel.findByIdAndUpdate(
           id,
           { $set: buildUserUpdate(updates) },
-          { returnDocument: 'after', runValidators: true, strict: false }
+          { returnDocument: 'after', runValidators: true }
         )
           .lean()
           .exec();
@@ -208,7 +252,6 @@ export const createUserAdapter = (UserModel: MongooseModel): UserDatabaseAdapter
           {
             returnDocument: 'after',
             runValidators: true,
-            strict: false,
             strictQuery: false
           }
         )

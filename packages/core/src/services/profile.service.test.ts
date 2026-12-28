@@ -157,6 +157,40 @@ describe('updateProfile', () => {
     }
   });
 
+  it('canonicalizes username updates and rejects reserved names', async () => {
+    const result = await updateProfile(
+      { username: ' NewName_1 ' },
+      { userId, ip: '127.0.0.1' },
+      { userDatabase: deps.users, auditDatabase: deps.audit }
+    );
+    expect(result.username).toBe('newname_1');
+
+    await expect(
+      updateProfile(
+        { username: 'Admin' },
+        { userId, ip: '127.0.0.1' },
+        { userDatabase: deps.users, auditDatabase: deps.audit }
+      )
+    ).rejects.toMatchObject({
+      code: 'INVALID_USERNAME',
+      statusCode: 400,
+      message: 'Username is not allowed'
+    });
+
+    await vi.waitFor(() => {
+      expect(deps.audit.logs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            user: userId,
+            action: 'profile_update',
+            status: 'failure',
+            metadata: { reason: 'Username is invalid or reserved' }
+          })
+        ])
+      );
+    });
+  });
+
   it('maps a uniqueness violation enforced by the adapter to DUPLICATE_KEY', async () => {
     await deps.users.create({
       username: 'taken',
@@ -313,6 +347,68 @@ describe('updatePassword', () => {
     ]);
   });
 
+  it('sends a password-changed notification best-effort with the request idempotency key', async () => {
+    const sendSpy = vi.spyOn(deps.email, 'sendPasswordChanged');
+
+    await updatePassword(
+      { currentPassword: CURRENT_PASSWORD, newPassword },
+      { userId, requestId: 'req-pw' },
+      { ...passwordDeps(), email: deps.email }
+    );
+
+    expect(sendSpy).toHaveBeenCalledWith('profile@example.com', {
+      idempotencyKey: 'req-pw:password-changed'
+    });
+    await vi.waitFor(() => {
+      expect(deps.email.passwordChanged).toEqual([{ to: 'profile@example.com' }]);
+    });
+  });
+
+  it('keeps the password change when the notification fails and logs it sanitized', async () => {
+    vi.spyOn(deps.email, 'sendPasswordChanged').mockRejectedValueOnce(
+      new Error('mail down for profile@example.com')
+    );
+    const errors: unknown[][] = [];
+    const logger = { error: (...args: unknown[]) => errors.push(args) };
+
+    await expect(
+      updatePassword(
+        { currentPassword: CURRENT_PASSWORD, newPassword },
+        { userId, requestId: 'req-pw-fail' },
+        { ...passwordDeps(), email: deps.email, logger }
+      )
+    ).resolves.toMatchObject({ id: userId });
+
+    await vi.waitFor(() => {
+      expect(errors).toEqual([
+        [
+          'Password change notification error:',
+          expect.objectContaining({
+            name: 'Error',
+            message: 'mail down for [redacted-email]',
+            requestId: 'req-pw-fail'
+          })
+        ]
+      ]);
+    });
+    const user = deps.users.users.find((u) => u.id === userId)!;
+    expect(await bcrypt.compare(newPassword, user.password)).toBe(true);
+  });
+
+  it('rejects a common new password before changing the credential', async () => {
+    await expect(
+      updatePassword(
+        { currentPassword: CURRENT_PASSWORD, newPassword: 'P@ssw0rd1' },
+        { userId },
+        passwordDeps()
+      )
+    ).rejects.toMatchObject({ code: 'INVALID_PASSWORD', statusCode: 400 });
+
+    const user = deps.users.users.find((u) => u.id === userId)!;
+    expect(await bcrypt.compare(CURRENT_PASSWORD, user.password)).toBe(true);
+    expect(user.tokenVersion).toBe(0);
+  });
+
   it('throws USER_NOT_FOUND and audits the failure when the user is gone', async () => {
     await deps.users.delete(userId);
 
@@ -356,8 +452,101 @@ describe('deleteAccount', () => {
     expect(deps.users.users).toHaveLength(0);
     expect(deps.tokens.tokens).toHaveLength(0);
     expect(deps.audit.logs).toEqual([
-      expect.objectContaining({ user: userId, action: 'account_deletion', status: 'success' })
+      expect.objectContaining({
+        user: null,
+        action: 'account_deletion',
+        status: 'success',
+        metadata: { anonymized: true }
+      })
     ]);
+  });
+
+  it('deletes prior audit logs, notifies the user, and leaves only an anonymized tombstone', async () => {
+    await deps.audit.create({
+      user: userId,
+      action: 'login',
+      status: 'success',
+      ip: '127.0.0.1',
+      userAgent: 'agent'
+    });
+    await deps.audit.create({
+      user: 'other-user',
+      action: 'login',
+      status: 'success'
+    });
+    const sendSpy = vi.spyOn(deps.email, 'sendAccountDeleted');
+
+    await deleteAccount(
+      { userId, ip: '127.0.0.1', requestId: 'req-del' },
+      {
+        userDatabase: deps.users,
+        refreshTokenDatabase: deps.tokens,
+        auditDatabase: deps.audit,
+        email: deps.email
+      }
+    );
+
+    expect(sendSpy).toHaveBeenCalledWith('profile@example.com', {
+      idempotencyKey: 'req-del:account-deleted'
+    });
+    await vi.waitFor(() => {
+      expect(deps.audit.logs).toHaveLength(2);
+    });
+    expect(deps.audit.logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ user: 'other-user', action: 'login' }),
+        expect.objectContaining({
+          user: null,
+          action: 'account_deletion',
+          status: 'success',
+          metadata: { anonymized: true },
+          requestId: 'req-del'
+        })
+      ])
+    );
+    expect(deps.audit.logs.some((log) => log.user === userId)).toBe(false);
+  });
+
+  it('keeps deletion successful and logs when audit-log erasure fails', async () => {
+    await deps.audit.create({ user: userId, action: 'login', status: 'success' });
+    vi.spyOn(deps.audit, 'deleteMany').mockRejectedValueOnce(new Error('audit store down'));
+    const errors: unknown[][] = [];
+
+    await expect(
+      deleteAccount(
+        { userId, requestId: 'req-del-fail' },
+        {
+          userDatabase: deps.users,
+          refreshTokenDatabase: deps.tokens,
+          auditDatabase: deps.audit,
+          logger: { error: (...args: unknown[]) => errors.push(args) }
+        }
+      )
+    ).resolves.toBeUndefined();
+
+    expect(deps.users.users).toHaveLength(0);
+    expect(errors).toEqual([
+      [
+        'Audit log deletion error:',
+        expect.objectContaining({
+          name: 'Error',
+          message: 'audit store down',
+          requestId: 'req-del-fail'
+        })
+      ]
+    ]);
+    await vi.waitFor(() => {
+      expect(deps.audit.logs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ user: userId, action: 'login' }),
+          expect.objectContaining({
+            user: null,
+            action: 'account_deletion',
+            status: 'success'
+          })
+        ])
+      );
+    });
   });
 
   it('does not audit account deletion as successful when the delete fails', async () => {

@@ -27,8 +27,18 @@ export interface CredConfig {
   auditMaxLimit: number;
   /** Default audit-log page size. */
   auditDefaultLimit: number;
+  /** Maximum accepted audit-log page number (bounds skip-based pagination). */
+  auditMaxPage: number;
+  /** Audit-log retention period in milliseconds (Mongo TTL index). */
+  auditRetentionMs: number;
   /** Minimum delay between verification emails for the same account. */
   verificationResendCooldownMs: number;
+  /** Maximum verification emails an account may receive per rolling hour. */
+  verificationMaxSendsPerHour: number;
+  /** Minimum delay between password-reset emails for the same account. */
+  passwordResetCooldownMs: number;
+  /** Maximum password-reset emails an account may receive per rolling hour. */
+  passwordResetMaxSendsPerHour: number;
   /** How long an unverified account is retained before it can be reclaimed. */
   unverifiedAccountTtlMs: number;
   /**
@@ -49,7 +59,12 @@ export const defaultConfig: CredConfig = {
   resetTokenTtlMs: 60 * 60 * 1000, // 1 hour
   auditMaxLimit: 100,
   auditDefaultLimit: 20,
+  auditMaxPage: 100,
+  auditRetentionMs: 90 * 24 * 60 * 60 * 1000, // 90 days
   verificationResendCooldownMs: 60 * 1000, // 1 minute
+  verificationMaxSendsPerHour: 5,
+  passwordResetCooldownMs: 60 * 1000, // 1 minute
+  passwordResetMaxSendsPerHour: 5,
   unverifiedAccountTtlMs: 7 * 24 * 60 * 60 * 1000 // 7 days
 };
 

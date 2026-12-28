@@ -141,6 +141,22 @@ export const getTransporter = (options: smtpOptions): Transporter => {
     );
   }
 
+  if (!secure && !requireTLS) {
+    const loopback = /^(?:localhost|127\.0\.0\.1|::1|\[::1\])$/i.test(host);
+
+    if (user !== undefined && pass !== undefined) {
+      throw new Error(
+        `${PREFIX}: "requireTLS" cannot be false when SMTP credentials are configured`
+      );
+    }
+
+    if (process.env.NODE_ENV === 'production' && !loopback) {
+      throw new Error(
+        `${PREFIX}: "requireTLS" cannot be false in production for non-loopback SMTP host "${host}"`
+      );
+    }
+  }
+
   const timeouts = options.timeouts ?? {};
 
   return nodemailer.createTransport({

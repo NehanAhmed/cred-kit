@@ -1,8 +1,14 @@
 import {
+  accountDeleted,
   emailVerification,
+  newLogin,
   oauthAccountLinked,
+  passwordChanged,
   passwordReset,
-  type EmailAdapter
+  passwordResetCompleted,
+  type EmailAdapter,
+  type EmailSendOptions,
+  type NewLoginDetails
 } from '@cred-kit/core';
 
 const PREFIX = '@cred-kit/smtp';
@@ -13,6 +19,10 @@ const DEFAULT_RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 const EMAIL_VERIFICATION_SUBJECT = 'Email Verification';
 const PASSWORD_RESET_SUBJECT = 'Password Reset Link';
 const OAUTH_ACCOUNT_LINKED_SUBJECT = 'OAuth Account Linked';
+const PASSWORD_CHANGED_SUBJECT = 'Password Changed';
+const PASSWORD_RESET_COMPLETED_SUBJECT = 'Password Reset Completed';
+const ACCOUNT_DELETED_SUBJECT = 'Account Deleted';
+const NEW_LOGIN_SUBJECT = 'New Login';
 
 /** Transport-neutral message handed to an email transport. */
 export type OutboundEmail = {
@@ -20,6 +30,8 @@ export type OutboundEmail = {
   to: string;
   subject: string;
   html: string;
+  /** Optional provider idempotency key for retried/correlated sends. */
+  idempotencyKey?: string;
 };
 
 /** The one operation a transport (SMTP, Resend, ...) must provide. */
@@ -47,12 +59,57 @@ export type emailAdapterOptions = {
 /** Default public path prefix for the auth routes. */
 export const DEFAULT_AUTH_PATH_PREFIX = '/api/auth';
 
+const ADDRESS_PATTERN =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+const assertValidAddress = (value: string): string => {
+  if (!ADDRESS_PATTERN.test(value) || value.length > 254) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain a valid single email address`);
+  }
+  return value;
+};
+
 const parseFromAddress = (value: string): string => {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`${PREFIX}: "EMAIL_FROM" is required`);
   }
 
-  return value.trim();
+  const trimmed = value.trim();
+  if (trimmed.length > 320) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" is too long`);
+  }
+
+  // Reject control characters (including CR/LF) before any parsing so header
+  // injection cannot reach Nodemailer or Resend.
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must not contain control characters`);
+  }
+
+  if (/[;,<>]/.test(trimmed.replace(/<[^<>]*>/, ''))) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
+  }
+
+  const angleMatch = /^(.*?)\s*<([^<>]+)>$/.exec(trimmed);
+  if (angleMatch) {
+    const displayName = angleMatch[1].trim();
+    const address = angleMatch[2].trim();
+
+    if (angleMatch[1].includes('<') || angleMatch[1].includes('>')) {
+      throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
+    }
+    if (displayName !== '' && /[\r\n,;<>]/.test(displayName)) {
+      throw new Error(`${PREFIX}: "EMAIL_FROM" display name contains invalid characters`);
+    }
+    assertValidAddress(address);
+    return trimmed;
+  }
+
+  if (trimmed.includes('<') || trimmed.includes('>')) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" contains malformed address brackets`);
+  }
+
+  assertValidAddress(trimmed);
+  return trimmed;
 };
 
 /**
@@ -190,28 +247,77 @@ export const createEmailAdapter = (
     options.resetTokenTtlMs ?? DEFAULT_RESET_TOKEN_TTL_MS
   );
 
-  const sendMessage = async (to: string, subject: string, html: string): Promise<void> => {
+  const sendMessage = async (
+    to: string,
+    subject: string,
+    html: string,
+    options?: EmailSendOptions
+  ): Promise<void> => {
     try {
-      await send({ from, to, subject, html });
+      await send({
+        from,
+        to,
+        subject,
+        html,
+        ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {})
+      });
     } catch (error) {
-      throw new Error(`${PREFIX}: failed to send "${subject}" to ${to}`, { cause: error });
+      // Never include the recipient address in transport error messages.
+      throw new Error(`${PREFIX}: failed to send "${subject}"`, { cause: error });
     }
   };
 
   return {
-    sendEmailVerification: async (email: string, rawToken: string): Promise<void> => {
+    sendEmailVerification: async (
+      email: string,
+      rawToken: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
       const verificationLink = `${backendUrl}${authPathPrefix}/verify-email/${encodeURIComponent(rawToken)}`;
 
-      await sendMessage(email, EMAIL_VERIFICATION_SUBJECT, emailVerification(verificationLink));
+      await sendMessage(
+        email,
+        EMAIL_VERIFICATION_SUBJECT,
+        emailVerification(verificationLink),
+        options
+      );
     },
-    sendPasswordReset: async (email: string, resetUrl: string): Promise<void> => {
+    sendPasswordReset: async (
+      email: string,
+      resetUrl: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
       const resetLink = parseResetUrl(resetUrl);
       const expiresAt = formatExpiry(new Date(Date.now() + resetTokenTtlMs));
 
-      await sendMessage(email, PASSWORD_RESET_SUBJECT, passwordReset(resetLink, expiresAt));
+      await sendMessage(
+        email,
+        PASSWORD_RESET_SUBJECT,
+        passwordReset(resetLink, expiresAt),
+        options
+      );
     },
     sendOAuthAccountLinked: async (email: string, provider: 'google' | 'github'): Promise<void> => {
       await sendMessage(email, OAUTH_ACCOUNT_LINKED_SUBJECT, oauthAccountLinked(provider));
+    },
+    sendPasswordChanged: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, PASSWORD_CHANGED_SUBJECT, passwordChanged(), options);
+    },
+    sendPasswordResetCompleted: async (
+      email: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, PASSWORD_RESET_COMPLETED_SUBJECT, passwordResetCompleted(), options);
+    },
+    sendAccountDeleted: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, ACCOUNT_DELETED_SUBJECT, accountDeleted(), options);
+    },
+    sendNewLogin: async (
+      email: string,
+      details: NewLoginDetails,
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, NEW_LOGIN_SUBJECT, newLogin(details), options);
     }
   };
 };

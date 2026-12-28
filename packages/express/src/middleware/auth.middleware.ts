@@ -9,6 +9,7 @@ import type { RequestHandler } from 'express';
 import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError } from '../helpers/api.helper.js';
 import { readCookie, setAuthenticatedUser } from '../helpers/request.helper.js';
+import { recordSecurityAudit, type SecurityAuditDeps } from '../helpers/security-audit.helper.js';
 
 /**
  * Returns whether the session represented by a verified access-token payload
@@ -33,6 +34,10 @@ export interface CredAuthGuardOptions {
    * Exactly one of `userDatabase` or `verifySession` is required.
    */
   verifySession?: CredSessionVerifier;
+  /** Optional audit adapter for authentication-boundary events. */
+  auditDatabase?: SecurityAuditDeps['auditDatabase'];
+  /** Optional logger for best-effort audit write failures. */
+  logger?: SecurityAuditDeps['logger'];
 }
 
 const createUserDatabaseVerifier =
@@ -51,12 +56,18 @@ const createUserDatabaseVerifier =
 const createAuthMiddleware = (
   jwtSecret: string,
   accessTokenCookieName: string,
-  verifySession: CredSessionVerifier
+  verifySession: CredSessionVerifier,
+  auditDeps?: SecurityAuditDeps
 ): RequestHandler => {
   return async (req, res, next) => {
     const token = readCookie(req, accessTokenCookieName);
 
     if (!token) {
+      recordSecurityAudit(req, auditDeps, 'invalid_token', {
+        reason: 'Missing access token',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Unauthorized', 401);
       return;
     }
@@ -65,6 +76,11 @@ const createAuthMiddleware = (
     try {
       payload = verifyAccessToken(token, jwtSecret);
     } catch {
+      recordSecurityAudit(req, auditDeps, 'invalid_token', {
+        reason: 'Invalid or expired access token',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Invalid token', 401);
       return;
     }
@@ -78,6 +94,11 @@ const createAuthMiddleware = (
     }
 
     if (!sessionValid) {
+      recordSecurityAudit(req, auditDeps, 'authorization_failure', {
+        reason: 'Session is no longer valid',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Invalid token', 401);
       return;
     }
@@ -91,14 +112,16 @@ const createAuthMiddleware = (
 /** Builds the auth middleware used by the router's protected routes. */
 export const createRequireAuth = (
   config: ResolvedCredExpressConfig,
-  userDatabase: UserDatabaseAdapter
+  userDatabase: UserDatabaseAdapter,
+  auditDeps?: SecurityAuditDeps
 ): RequestHandler => {
   assertUserAdapterContract(userDatabase);
 
   return createAuthMiddleware(
     config.jwtSecret,
     config.cookies.accessTokenName,
-    createUserDatabaseVerifier(userDatabase)
+    createUserDatabaseVerifier(userDatabase),
+    auditDeps
   );
 };
 
@@ -147,5 +170,8 @@ export const createAuthGuard = (options: CredAuthGuardOptions): RequestHandler =
     );
   }
 
-  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession);
+  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession, {
+    auditDatabase: options.auditDatabase,
+    logger: options.logger
+  });
 };

@@ -5,7 +5,8 @@ import type { CredLocals, CredRequestContext } from '../types.js';
 /** Extracts the audit context forwarded to every core service call. */
 export const getRequestContext = (req: Request): CredRequestContext => ({
   ip: req.ip,
-  userAgent: req.get('user-agent') ?? undefined
+  userAgent: req.get('user-agent') ?? undefined,
+  requestId: req.credRequestId
 });
 
 /**

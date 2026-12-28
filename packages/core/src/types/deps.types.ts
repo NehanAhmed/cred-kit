@@ -22,6 +22,8 @@ export type CreateUserInput = RegisterRequest & {
       | 'verificationTokenExpires'
       | 'verificationTokenLookup'
       | 'verificationSentAt'
+      | 'verificationSendCount'
+      | 'verificationSendWindowAt'
       | 'unverifiedExpiresAt'
       | 'tokenVersion'
       | 'provider'
@@ -32,6 +34,9 @@ export type CreateUserInput = RegisterRequest & {
       | 'resetPasswordToken'
       | 'resetPasswordExpires'
       | 'resetPasswordTokenLookup'
+      | 'resetPasswordSentAt'
+      | 'resetPasswordSendCount'
+      | 'resetPasswordSendWindowAt'
       | 'loginAttempts'
       | 'lockoutUntil'
     >
@@ -64,6 +69,10 @@ export const REQUIRED_ADAPTER_CAPABILITIES: AdapterCapabilities = Object.freeze(
  * MongoDB error code 11000) into `DuplicateKeyError` from
  * `../errors/duplicate-key-error.js`. Core services never inspect driver
  * specific error codes.
+ *
+ * `findOneByTwoConditions` matches either condition (OR). It remains for
+ * backwards compatibility; callers needing unambiguous identity must validate
+ * both identifiers themselves.
  */
 export interface UserDatabaseAdapter {
   readonly capabilities: AdapterCapabilities;
@@ -71,6 +80,10 @@ export interface UserDatabaseAdapter {
   create(user: CreateUserInput): Promise<User>;
   delete(id: string): Promise<void>;
   update(id: string, updates: Partial<User>): Promise<User>;
+  /**
+   * Legacy lookup matching either condition (OR), returning the first match.
+   * Callers needing unambiguous identity must validate both lookups themselves.
+   */
   findOneByTwoConditions(filter1: Partial<User>, filter2: Partial<User>): Promise<User | null>;
   incrementLoginAttempts(id: string): Promise<number>;
   /**
@@ -97,15 +110,33 @@ export interface RefreshTokenDatabaseAdapter {
   deleteMany(filter: Partial<RefreshToken>): Promise<void>;
 }
 
+export interface EmailSendOptions {
+  /** Request/correlation key forwarded to providers that support idempotency. */
+  idempotencyKey?: string;
+}
+
+export interface NewLoginDetails {
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
 export interface EmailAdapter {
-  sendEmailVerification(email: string, rawToken: string): Promise<void>;
+  sendEmailVerification(email: string, rawToken: string, options?: EmailSendOptions): Promise<void>;
   /**
    * Sends a password-reset email containing the already-built reset URL. The
    * adapter must not move the token out of the URL fragment.
    */
-  sendPasswordReset(email: string, resetUrl: string): Promise<void>;
+  sendPasswordReset(email: string, resetUrl: string, options?: EmailSendOptions): Promise<void>;
   /** Optional security notification sent after an OAuth identity is linked. */
   sendOAuthAccountLinked?(email: string, provider: 'google' | 'github'): Promise<void>;
+  /** Optional security notification sent after a password change. */
+  sendPasswordChanged?(email: string, options?: EmailSendOptions): Promise<void>;
+  /** Optional security notification sent after a password reset completes. */
+  sendPasswordResetCompleted?(email: string, options?: EmailSendOptions): Promise<void>;
+  /** Optional security notification sent after account deletion. */
+  sendAccountDeleted?(email: string, options?: EmailSendOptions): Promise<void>;
+  /** Optional security notification sent on a first or new-IP login. */
+  sendNewLogin?(email: string, details: NewLoginDetails, options?: EmailSendOptions): Promise<void>;
 }
 
 export interface AuditLogFilter {
@@ -125,6 +156,11 @@ export interface AuditDatabaseAdapter {
    * Returns the number of logs matching `filter`.
    */
   count(filter: AuditLogFilter): Promise<number>;
+  /**
+   * Deletes every log matching `filter`, used when an account is deleted so
+   * personal data is not retained for the full audit retention window.
+   */
+  deleteMany(filter: AuditLogFilter): Promise<void>;
 }
 
 /**
@@ -134,4 +170,11 @@ export interface AuditDatabaseAdapter {
  */
 export interface AuditErrorLogger {
   error(...args: unknown[]): void;
+}
+
+/** Request metadata forwarded from the HTTP boundary to services/audits. */
+export interface RequestAuditContext {
+  ip?: string;
+  userAgent?: string;
+  requestId?: string;
 }

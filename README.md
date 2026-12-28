@@ -30,10 +30,10 @@ Vitest suite that mounts the router with in-memory adapter fakes.
 
 | Package / app                    | Version | Registry |          Tests | Status                                   |
 | -------------------------------- | ------: | -------- | -------------: | ---------------------------------------- |
-| `@cred-kit/core`                 |   0.2.0 | npm      | 173 in 7 files | Implemented and tested                   |
-| `@cred-kit/mongo-storage`        |   0.2.0 | npm      | 195 in 10 files | Implemented and tested                  |
-| `@cred-kit/smtp`                 |   0.3.0 | npm      |  84 in 5 files | Implemented and tested                   |
-| `@cred-kit/express`              |   0.3.0 | npm      |  66 in 5 files | Implemented and tested                   |
+| `@cred-kit/core`                 |   0.2.0 | npm      | 216 in 8 files | Implemented and tested                   |
+| `@cred-kit/mongo-storage`        |   0.2.0 | npm      | 213 in 10 files | Implemented and tested                  |
+| `@cred-kit/smtp`                 |   0.3.0 | npm      | 104 in 5 files | Implemented and tested                   |
+| `@cred-kit/express`              |   0.3.0 | npm      |  99 in 7 files | Implemented and tested                   |
 | `@cred-kit/adapter-conformance`  |   0.0.0 | pending  |  10 in 1 file  | Implemented and tested; first release 0.1.0 |
 | `apps/cred-testing`              |   0.0.1 | private  |           none | Manual Next.js tester; partially aligned |
 | `apps/demo`                      |   1.0.0 | private  |           none | Scratch Express host example             |
@@ -71,12 +71,15 @@ for it.
 
 ## Features
 
-- **Registration and email verification** — bcrypt-hashed passwords, single-use verification
-  tokens, a resend endpoint with cooldown, and automatic expiration/reclaim of unverified accounts.
+- **Registration and email verification** — bcrypt-hashed passwords, shared password and username
+  policy (NFKC, length bounds, complexity, reserved names), single-use verification tokens, a resend
+  endpoint with cooldown and hourly cap, and automatic expiration/reclaim of unverified accounts.
   If the initial email cannot be sent, the pending account is kept so the user can request a resend.
+  Replaying the same valid verification link is idempotent.
 - **Password login** — email or username, password checked before revealing account state, generic
-  invalid-credential responses for unknown, locked, expired-unverified, and wrong-password cases,
-  and a five-attempt / fifteen-minute account lockout.
+  invalid-credential responses for unknown, locked, expired-unverified, and wrong-password cases
+  (with a dummy bcrypt path and identifier hashes in audit logs), and a five-attempt /
+  fifteen-minute account lockout.
 - **Rotating refresh tokens** — opaque `lookupId.secret` tokens, only the secret stored as a
   bcrypt hash, atomic rotation, `tokenVersion` binding, and replay detection that revokes the whole
   token family.
@@ -87,28 +90,43 @@ for it.
   `tokenVersion`, revoke refresh tokens, and invalidate existing access tokens.
 - **Password reset** — anti-enumeration responses, one-hour single-use tokens, direct client links
   with the token in `#token=...` (never sent to the API in paths or query strings), atomic
-  consumption, and revocation of all refresh tokens before the password changes.
+  consumption, send cooldown and hourly cap, asynchronous best-effort delivery with rollback, and
+  revocation of all refresh tokens before the password changes.
 - **Explicit OAuth linking** — Google and GitHub authorization-code flows implemented with `fetch`
-  (no Passport), a random `oauth_state` cookie, signed link state bound to the authenticated user
-  and provider, and no automatic linking by email. Existing-account collisions return
+  (no Passport), `state` plus PKCE S256, signed link state bound to the authenticated user and
+  provider, and no automatic linking by email. Existing-account collisions return
   `OAUTH_ACCOUNT_EXISTS`; linking adds the provider identity without changing the local
   `provider` or disabling password login, and notifies the account owner.
 - **Logout without an access token** — logout accepts the refresh cookie alone, verifies the token
   secret, removes the whole token family, and remains idempotent and CSRF-protected.
 - **Profile management** — read, partial update, password change, and account deletion, with
-  password and token material stripped from every returned user.
-- **Audit logs** — structured events for every authentication action, written fire-and-forget so an
-  audit-store outage cannot fail the operation being audited.
-- **Storage adapter contract** — adapters declare `capabilities` and are validated at runtime.
-  `@cred-kit/adapter-conformance` ships executable checks for atomic compare-and-set, query
-  operators, duplicate-key translation, and safe deletion.
-- **MongoDB storage adapter** — user, refresh-token, and audit-log models with indexes and TTLs.
+  password and token material stripped from returned users (`PublicUser` boundaries). Deletion
+  removes tokens and audit logs best-effort, writes an anonymized audit tombstone, and sends an
+  optional notification.
+- **Security notifications** — optional best-effort email notifications for new logins (first
+  login or new IP), OAuth links, password changes, completed resets, and account deletion.
+- **Audit logs** — structured events for authentication and security actions (including CSRF,
+  origin, rate-limit, token, and OAuth failures), written fire-and-forget through a bounded queue
+  with redacted, length-capped metadata and configurable retention.
+- **Request correlation** — accepts or generates `X-Request-Id`, includes `requestId` in JSON
+  response envelopes, forwards it to logs/audit logs/email idempotency keys, and sets
+  `X-Request-Id` on responses.
+- **Storage adapter contract** — storage adapters declare required `capabilities` and are validated
+  at runtime. `@cred-kit/adapter-conformance` ships executable checks for atomic compare-and-set,
+  query operators, duplicate-key translation, and safe deletion.
+- **MongoDB storage adapter** — user, refresh-token, and audit-log models with indexes, TTLs,
+  write allowlists, schema validation on updates, model collision checks, and production
+  connection/TLS defaults.
 - **SMTP and Resend email adapters** — Nodemailer SMTP with pooling and TLS defaults, or the Resend
-  HTTP API, selected from configuration; supports verification, reset, and OAuth-link notifications.
+  HTTP API; explicit provider selection in production and when both are configured, strict sender
+  validation, bounded provider errors, idempotency keys, and verification, reset, and security
+  notification emails.
 - **Typed validators** — Zod 4 schemas for registration, login, resend verification, password reset,
-  password change, and profile updates.
+  password change, and profile updates; services also enforce username and password policy.
 - **Host-route auth guard** — `createAuthGuard` verifies the access-token cookie and sets a typed
   `req.user` on your own Express routes.
+- **Browser hardening** — double-submit CSRF, exact-origin checks on unsafe requests, versioned
+  AES-256-GCM cookie encryption with key rotation, and `Cache-Control: no-store` on token flows.
 - **ESM-only packages** — bundled TypeScript declarations and no CommonJS build.
 
 ## Architecture
@@ -134,7 +152,7 @@ options. You can also pass prebuilt `@cred-kit/core` adapters for another backen
 | `@cred-kit/express` | Route table, request parsing, Zod validation, cookies, redirects, CSRF, rate limiters, response envelopes, error mapping |
 | `@cred-kit/core`    | Registration, verification, login, refresh rotation, OAuth user creation/explicit linking, profiles, audit operations    |
 | Storage adapter     | Persistence for users, refresh tokens, and optional audit logs; declared capabilities checked by core                    |
-| Email adapter       | Verification, reset, and optional OAuth-link notification delivery                                                       |
+| Email adapter       | Verification, reset, and optional security notification delivery                                                         |
 
 Core never reads environment variables, opens database connections, sends network requests, sets
 cookies, or applies rate limits. Those are host or adapter responsibilities.
@@ -159,7 +177,7 @@ Notable exports:
   `logout`, `refresh`, `forgotPassword`, `resetPassword`, `findOrCreateOAuthUser`,
   `linkOAuthAccount`, `oauthCallback`, `getProfile`, `updateProfile`, `updatePassword`,
   `deleteAccount`, and `getAuditLogs`; adapter interfaces and contract assertions; Zod schemas;
-  token and audit helpers; email HTML templates.
+  token, password, username, audit, and log helpers; email HTML templates (7).
 - `@cred-kit/express` — `credExpress`, `createCoreRuntime`, `resolveCredConfig`,
   `resolveCredRateLimits`, `createCoreAuthConfig`, `createAuthGuard`, `defaultCredRateLimits`, and
   the public configuration types.
@@ -252,9 +270,12 @@ The router is mounted at `http://localhost:3000/api`. `GET /api/auth/csrf-token`
 and sets the `csrfToken` cookie.
 
 The server starts even when the SMTP host is unreachable, because the transport connects lazily.
-Registration and password-reset requests still need working email credentials; without them those
-flows fail at send time. To use Resend instead of SMTP, replace the `SMTP_*` fields with
-`RESEND_API_KEY: process.env.RESEND_API_KEY!` and set that variable.
+Registration needs working email credentials; if the initial verification send fails, the pending
+account is kept and the request fails so the user can request a resend. Forgot-password persists the
+reset token and attempts delivery asynchronously without revealing send failures. To use Resend
+instead of SMTP, replace the `SMTP_*` fields with `RESEND_API_KEY: process.env.RESEND_API_KEY!` and
+set `provider: 'resend'` in production (explicit `provider` is required in production and whenever
+both SMTP and Resend settings are present).
 
 ## How it works
 
@@ -263,7 +284,10 @@ A request passes through the mounted router:
 ```text
 request
   -> @cred-kit/express router
+     -> request-id middleware (X-Request-Id)
      -> express.json({ limit }) and cookieParser()
+     -> optional /health route
+     -> origin protection for unsafe methods
      -> CSRF middleware
      -> /auth/* or /profile/*
         -> broad rate limiter
@@ -309,25 +333,39 @@ Unmatched paths fall through to the host application's 404 handler.
 Successful JSON responses use:
 
 ```json
-{ "success": true, "message": "Logged in successfully", "data": {} }
+{ "success": true, "message": "Logged in successfully", "data": {}, "requestId": "..." }
 ```
 
 Errors use the same envelope:
 
 ```json
-{ "success": false, "message": "Invalid Credentials", "error": "Invalid Credentials" }
+{
+  "success": false,
+  "message": "Invalid Credentials",
+  "error": "Invalid Credentials",
+  "requestId": "..."
+}
 ```
 
-Zod validation failures are the exception and return `400 { "errors": [ ...issues ] }`. Rate-limit
-responses return the configured message string with status `429`, not the JSON envelope.
+`requestId` is present when the request carries or receives a valid `X-Request-Id` (safe
+`[A-Za-z0-9._:-]{1,128}` value) or generated UUID; the same id is returned in the `X-Request-Id`
+response header. Zod validation failures are the exception and return
+`400 { "errors": [ ...issues ] }`. Rate-limit responses return the configured message string with
+status `429`, not the JSON envelope.
 
-### CSRF protection
+### CSRF and origin protection
 
-Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) must echo the `csrfToken` cookie in the
-`X-CSRF-Token` header. The cookie is intentionally not `httpOnly` so same-origin browser clients
-can read it. The only exemptions are `POST /auth`, `POST /auth/login`,
-`POST /auth/forgot-password`, `POST /auth/resend-verification`, and `POST /auth/reset-password`;
-logout, refresh, profile changes, and OAuth link starts are protected.
+Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) is checked against the exact origins of
+`clientUrl` and `backendUrl`. Missing `Origin`/`Referer` headers are allowed for `strict`/`lax`
+cookies; malformed or mismatched headers return `403 Invalid origin` (and record an
+`authorization_failure` audit event). With `cookies.sameSite: 'none'`, a verifiable matching origin
+header is required.
+
+Unsafe requests must also echo the `csrfToken` cookie in the `X-CSRF-Token` header. The cookie is
+intentionally not `httpOnly` so same-origin browser clients can read it. The only exemptions are
+`POST /auth`, `POST /auth/login`, `POST /auth/forgot-password`, `POST /auth/resend-verification`,
+and `POST /auth/reset-password`; logout, refresh, profile changes, and OAuth link starts are
+protected.
 
 ### Redirects
 
@@ -362,20 +400,23 @@ rather than on the first request.
 | `backendUrl`    | Yes      | —                       | Absolute public API URL used to build OAuth callback URLs; do not include `basePath` |
 | `basePath`      | No       | `/api`                  | Public mount path; must match the path passed to `app.use(...)`                      |
 | `oauth`         | No       | `{}`                    | Optional Google and GitHub `clientId` / `clientSecret` pairs                         |
-| `cookies`       | No       | see below               | Cookie names, paths, lifetimes, `secure`, `sameSite`, and `domain`                   |
+| `cookies`       | No       | see below               | Cookie names, paths, lifetimes, `secure`, `sameSite`, `domain`, encryption key/version/previous keys |
 | `rateLimits`         | No       | `defaultCredRateLimits` | Partial overrides for any limiter                                                 |
 | `rateLimitStoreFactory` | No    | in-memory store         | Builds one store per limiter from a unique `keyPrefix`                            |
-| `core`               | No       | core defaults           | Token lifetimes, bcrypt rounds, lockout policy, resend cooldown, unverified TTL, `passwordResetPageUrl`, audit page sizes |
+| `core`               | No       | core defaults           | Token lifetimes, bcrypt rounds, lockout policy, resend/reset cooldowns and hourly caps, unverified TTL, `passwordResetPageUrl`, audit page/limit/retention |
 | `jsonBodyLimit`      | No       | `10kb`                  | JSON body limit for the mounted router                                            |
-| `logger`             | No       | `console`               | Object with an `error(...args)` method for unexpected errors                     |
+| `logger`             | No       | `console`               | Object with `error(...args)` (and optional `info(...args)`); forwarded to core, security audit, and email providers |
 | `health`             | No       | enabled                 | Health-route toggle, optional async check, and rate-limit override               |
 
 `database` accepts exactly one shape:
 
 ```ts
-// Build the bundled MongoDB adapter.
+// Build the bundled MongoDB adapter. Optional `mongooseOptions` apply to the
+// uri form; `auditRetentionMs` controls the audit TTL (default 90 days).
 database: {
-  uri: process.env.MONGO_URI!
+  uri: process.env.MONGO_URI!,
+  mongooseOptions: {},
+  auditRetentionMs: 90 * 24 * 60 * 60 * 1000
 }
 
 // Use an existing Mongoose connection.
@@ -413,14 +454,18 @@ email: {
 ```
 
 SMTP defaults to port `587`, implicit TLS when the port is `465`, and `requireTLS` when the
-connection is not already secure. `SMTP_USER` and `SMTP_PASS` must be set together. The Resend
-provider is selected automatically when `RESEND_API_KEY` is set, or explicitly with
-`provider: 'resend'`. Set `verifyOnStart: true` if you want startup to fail when the email
-credentials are invalid; it defaults to `false`.
+connection is not already secure; `requireTLS: false` is rejected for credentialed or production
+non-loopback hosts. `SMTP_USER` and `SMTP_PASS` must be set together. `provider` is required in
+production and whenever both `SMTP_HOST` and `RESEND_API_KEY` are configured; otherwise the provider
+is auto-selected only in development (`resend` when `RESEND_API_KEY` is set, else `smtp`). Resend
+base URLs must be HTTPS except loopback hosts. `EMAIL_FROM` must be a single valid mailbox. Set
+`verifyOnStart: true` if you want startup to fail when the email credentials are invalid; it
+defaults to `false`.
 
-Email verification links are built from `BACKEND_URL` plus `authPathPrefix` (default
-`/api/auth`). If you mount the router at a path other than `/api`, set `authPathPrefix` to
-`${basePath}/auth`; for example, `basePath: '/v1'` pairs with `authPathPrefix: '/v1/auth'`.
+`authPathPrefix` is derived from `basePath` as `${basePath}/auth` (so `/api` → `/api/auth`).
+Email verification links are built from `BACKEND_URL` plus that prefix. If `email.authPathPrefix`
+is supplied it must match the derived value; mismatches fail at startup. `email.resetTokenTtlMs`
+must also match `core.resetTokenTtlMs` when supplied.
 
 Password-reset links are built by core from `core.passwordResetPageUrl` (validated as an absolute
 HTTP(S) URL with no query or fragment), which defaults to `${clientUrl}/reset-password`. The reset
@@ -441,10 +486,15 @@ token is appended as `#token=...`; `authPathPrefix` is not used for reset links.
 | `verificationTokenTtlMs` | `86400000` (24 hours) | Email-verification token lifetime                                |
 | `resetTokenTtlMs`        |    `3600000` (1 hour) | Password-reset token lifetime                                    |
 | `verificationResendCooldownMs` | `60000` (1 minute) | Minimum delay between verification resend emails             |
+| `verificationMaxSendsPerHour` | `5` | Maximum verification emails per rolling hour per account           |
+| `passwordResetCooldownMs` | `60000` (1 minute) | Minimum delay between password-reset emails            |
+| `passwordResetMaxSendsPerHour` | `5` | Maximum password-reset emails per rolling hour per account      |
 | `unverifiedAccountTtlMs` | `604800000` (7 days)  | Retention before an unverified account becomes reclaimable       |
 | `passwordResetPageUrl`   | `${clientUrl}/reset-password` | Absolute client page for reset links; token goes in `#token=` |
 | `auditMaxLimit`          |                 `100` | Maximum audit-log page size                                      |
 | `auditDefaultLimit`      |                  `20` | Default audit-log page size                                      |
+| `auditMaxPage`           |                 `100` | Maximum accepted 1-based audit-log page number                   |
+| `auditRetentionMs`       | `7776000000` (90 days) | Audit-log retention (Mongo TTL index)                           |
 
 ### Rate limits
 
@@ -487,35 +537,45 @@ application and passed into `credExpress`.
 
 | Area               | Implemented behavior                                                                                                 |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| Passwords          | bcrypt with 10 rounds by default; never returned in API responses                                                    |
+| Passwords          | bcrypt with 10 rounds by default; NFKC-normalized, 8–72 chars/bytes, uppercase + digit, local common-password screen; never returned in API responses |
 | Access token       | HS256 JWT, 15 minutes by default, payload `{ id, email, username, tokenType: 'access', tokenVersion }`; guards reject missing, deleted, unverified, or stale-version users |
 | JWT secret         | Must be a non-empty string of at least 32 characters; checked before signing                                         |
 | Refresh token      | Opaque `lookupId.secret`, 7 days by default; only the secret is bcrypt-hashed at rest; bound to `tokenVersion`       |
-| Rotation           | Every refresh atomically claims the old token and issues a successor in the same family                              |
+| Rotation           | Refresh atomically claims the old token with compare-and-set and issues a successor in the same family (not a cross-collection transaction) |
 | Replay detection   | Presenting a consumed refresh token revokes the entire family                                                        |
-| Email verification | Single-use, 24 hours by default, bcrypt-hashed token secret; resend cooldown and 7-day unverified-account expiry      |
-| Password reset     | Single-use, 1 hour by default, bcrypt-hashed token secret; token sent in `#token=` fragment, never a path/query; all refresh tokens revoked and `tokenVersion` incremented before the password changes |
+| Email verification | Single-use, 24 hours by default, bcrypt-hashed token secret; resend cooldown/hourly cap and 7-day unverified-account expiry; same-token replay is idempotent |
+| Password reset     | Single-use, 1 hour by default, bcrypt-hashed token secret; token sent in `#token=` fragment, never a path/query; cooldown/hourly cap; all refresh tokens revoked and `tokenVersion` incremented before the password changes |
 | Session revocation | Password reset/change and explicit OAuth linking increment `tokenVersion`, invalidating access tokens and refresh tokens |
 | Login lockout      | 5 failed attempts trigger a 15-minute lock; an active lock is not extended by further failures                       |
-| Enumeration        | Unknown, locked, expired-unverified, and wrong-password logins all return `Invalid Credentials`; forgot-password and resend-verification return canonical messages |
-| OAuth state        | Random 32-byte state stored in an `httpOnly` cookie and compared on callback                                         |
+| Enumeration        | Unknown, locked, expired-unverified, and wrong-password logins all return `Invalid Credentials` with a dummy bcrypt path; forgot-password and resend-verification return canonical messages; identifier hashes are audited |
+| OAuth state        | Random 32-byte state plus PKCE S256 verifier, both in `httpOnly` cookies and checked on callback                        |
 | OAuth linking      | Explicit authenticated link flow only; signed link state binds user/provider/expiry/nonce, no automatic email linking, local `provider` preserved, user notified |
+| Origins            | Unsafe requests require an exact allowed origin when `Origin`/`Referer` is present (required for `sameSite: none`); malformed or mismatched origins return `403` |
 | CSRF               | Double-submit cookie; unsafe requests require `X-CSRF-Token` on every non-exempt route                               |
-| Audit logs         | Fire-and-forget writes; failures never break the audited operation; 90-day TTL in MongoDB                            |
+| Audit logs         | Bounded fire-and-forget queue (1000 pending events, dropped with stats if full); failures never break the audited operation; metadata redacted/capped; retention configurable (90-day default TTL in MongoDB); account deletion removes audit logs best-effort |
 | Transport          | Cookies, CSRF, CORS, HTTPS, and rate limiting are split between the adapter and the host as described below          |
 
 ### Cookies
 
-| Cookie        | Default name   | Path               | Max-Age | Flags                                                                                                    |
-| ------------- | -------------- | ------------------ | ------: | -------------------------------------------------------------------------------------------------------- |
-| Access token  | `token`        | `/`                |  15 min | `httpOnly`, `sameSite=strict` by default, `secure` in production by default                              |
-| Refresh token | `refreshToken` | `${basePath}/auth` |  7 days | `httpOnly`, `sameSite=strict` by default, `secure` in production by default, AES-256-GCM encrypted value |
-| CSRF token    | `csrfToken`    | `/`                |  7 days | not `httpOnly`, `sameSite=strict` by default, `secure` in production by default                          |
-| OAuth state   | `oauth_state`  | `${basePath}/auth` |  10 min | `httpOnly`, `sameSite=lax`, `secure` in production by default                                            |
+| Cookie              | Default name         | Path                          | Max-Age | Flags                                                                                                    |
+| ------------------- | -------------------- | ----------------------------- | ------: | -------------------------------------------------------------------------------------------------------- |
+| Access token        | `token`              | `${basePath}` (`/` at root)   |  15 min | `httpOnly`, configured `sameSite` (`strict` default), `secure` in production by default                  |
+| Refresh token       | `refreshToken`       | `${basePath}/auth`            |  7 days | `httpOnly`, configured `sameSite` (`strict` default), `secure` in production by default, encrypted value |
+| CSRF token          | `csrfToken`          | `/`                           |  7 days | not `httpOnly`, configured `sameSite` (`strict` default), `secure` in production by default              |
+| OAuth state         | `oauth_state`        | `${basePath}/auth`            |  10 min | `httpOnly`, `sameSite=lax`, `secure` in production by default                                            |
+| OAuth PKCE verifier | `oauth_code_verifier`| `${basePath}/auth`            |  10 min | `httpOnly`, `sameSite=lax`, `secure` in production by default                                            |
 
-The refresh-token cookie value is encrypted with AES-256-GCM using a key derived from `jwtSecret`.
-The access token and refresh token lifetimes are configured separately: the JWT expiry comes from
-`core.accessTokenExpiry`, while the cookie lifetime comes from `cookies.accessTokenMaxAgeMs`.
+The refresh-token cookie value is encrypted with AES-256-GCM as
+`v${cookieKeyVersion}.${iv}.${tag}.${ciphertext}` (base64url). The key is HKDF-SHA256 derived from
+`cookies.cookieEncryptionKey` if supplied, otherwise from `jwtSecret` with a cookie-specific context.
+Legacy 3-part cookies decrypt with the old SHA-256-derived key. Rotate with `cookieKeyVersion` plus
+`cookiePreviousEncryptionKeys`; previous key versions may not reuse the current version. The access
+token and refresh token lifetimes are configured separately: the JWT expiry comes from
+`core.accessTokenExpiry`, while cookie lifetimes come from `cookies.accessTokenMaxAgeMs` and
+`cookies.refreshTokenMaxAgeMs` and may not exceed core token lifetimes. `cookies.accessTokenPath`
+defaults to `basePath` (`/` when mounted at root). Cross-site `clientUrl`/`backendUrl` deployments
+must set `sameSite: 'none'` and `secure: true`; both origins are the exact allowed origins for
+origin protection.
 
 ### Host responsibilities
 
@@ -532,10 +592,17 @@ you do.
   prefix per limiter.
 - **ESM-only.** The packages publish `dist/index.mjs` and `dist/index.d.mts` with no CommonJS
   `require` condition.
-- **`basePath` must match the mount path.** A mismatch scopes the refresh cookie to the wrong path
-  and builds the wrong OAuth callback URL. With the bundled SMTP options, also set
-  `email.authPathPrefix` to `${basePath}/auth` for verification links; password-reset links use
-  `core.passwordResetPageUrl` instead.
+- **`basePath` must match the mount path.** A mismatch scopes cookies to the wrong path and builds
+  the wrong OAuth callback URL. Verification-link `authPathPrefix` is derived as
+  `${basePath}/auth` and mismatched `email.authPathPrefix` values fail startup. Password-reset links
+  use `core.passwordResetPageUrl` instead.
+- **No cross-store transactions or durable email outbox.** Storage contracts require atomic
+  compare-and-set and uniqueness, not multi-collection transactions. Some notifications and
+  forgot-password delivery are asynchronous/best-effort, and audit writes can be dropped when the
+  bounded queue is full; see [SECURITY.md](SECURITY.md) for guarantees and non-guarantees.
+- **No built-in CORS, security headers, or shared rate-limit store.** See
+  [SECURITY.md](SECURITY.md) and configure them in the host.
+- **Password policy uses a bundled common-password list**, not an external breached-password feed.
 - **`pnpm format:check` is not a clean gate.** It currently flags only the generated, gitignored
   `apps/cred-testing/next-env.d.ts` and `apps/site/next-env.d.ts`, plus the pre-existing
   `apps/site/src/components/site/section-header.tsx`. Format only the files you change; no
@@ -621,14 +688,14 @@ The root `pnpm test` runs the Vitest suites in the five tested packages:
 
 | Package                         | Framework                                                       | Files | Tests | Coverage focus                                                                                                                                                             |
 | ------------------------------- | --------------------------------------------------------------- | ----: | ----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@cred-kit/core`                | Vitest with in-memory fakes                                     |     7 |   173 | Registration, resend/verification, unverified expiry, password-first login and lockout, refresh rotation/revocation, password reset, explicit OAuth linking, profiles, audit pagination, token helpers, validators |
-| `@cred-kit/mongo-storage`       | Vitest + `mongodb-memory-server`                                |    10 |   195 | User, refresh-token, and audit models and adapters, indexes, TTLs, atomic updates, startup initialization, and adapter conformance                                         |
-| `@cred-kit/smtp`                | Vitest                                                          |     5 |    84 | SMTP transport options, Resend HTTP behavior, retries, link validation/construction, and email templates                                                                  |
-| `@cred-kit/express`             | Vitest with Supertest and in-memory adapter fakes               |     5 |    66 | Registration, login, resend, refresh, logout, reset, explicit OAuth link, CSRF, rate limiting, auth guard/session revocation, store factory, error mapping, and profiles   |
+| `@cred-kit/core`                | Vitest with in-memory fakes                                     |     8 |   216 | Registration, resend/verification caps, unverified expiry, password policy/username rules, password-first login and lockout, refresh rotation/revocation, password reset async/rollback, explicit OAuth linking/PKCE, profiles, audit queue/sanitization/pagination, log redaction, token helpers, validators |
+| `@cred-kit/mongo-storage`       | Vitest + `mongodb-memory-server`                                |    10 |   213 | User, refresh-token, and audit models/adapters, indexes, TTLs, write allowlists, update validation, TLS/connection rules, model collisions, atomic updates, startup initialization, and adapter conformance |
+| `@cred-kit/smtp`                | Vitest                                                          |     5 |   104 | SMTP transport options and TLS guard, Resend HTTP behavior/HTTPS rules, bounded errors, retries, idempotency keys, sender validation, link construction, and 7 email templates |
+| `@cred-kit/express`             | Vitest with Supertest and in-memory adapter fakes               |     7 |    99 | Registration, login, resend, refresh, logout, reset, OAuth PKCE/link, request IDs, origin/CSRF protection, rate-limit/security auditing, cookie encryption/rotation, config validation, auth guard/session revocation, store factory, error mapping, and profiles |
 | `@cred-kit/adapter-conformance` | Vitest with broken/fake adapters                                |     1 |    10 | Executable checks for atomic compare-and-set, query operators, duplicate-key translation, and safe deletion                                                               |
 | `apps/cred-testing`             | none                                                            |     0 |     0 | No tests                                                                                                                                                                   |
 
-That is **528 tests across 28 files**. The first DB-backed run downloads a MongoDB binary for
+That is **642 tests across 31 files**. The first DB-backed run downloads a MongoDB binary for
 `mongodb-memory-server`; CI caches it under `.mongodb-binaries`.
 
 

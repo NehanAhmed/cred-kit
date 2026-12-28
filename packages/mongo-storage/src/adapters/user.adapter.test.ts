@@ -75,6 +75,29 @@ describe('createUserAdapter', () => {
       expect(found).not.toHaveProperty('__v');
     });
 
+    it('finds a username case-insensitively through the collation index', async () => {
+      const created = await adapter.create(createInput({ username: 'caseuser' }));
+
+      await expect(adapter.findOne({ username: 'CaseUser' })).resolves.toMatchObject({
+        id: created.id
+      });
+    });
+
+    it('drops fields outside the explicit user allowlist', async () => {
+      const created = await adapter.create({
+        ...createInput(),
+        isAdmin: true
+      } as CreateUserInput);
+
+      expect(created).not.toHaveProperty('isAdmin');
+      const updated = await adapter.update(created.id, {
+        bio: 'safe',
+        isAdmin: true
+      } as Partial<User>);
+      expect(updated).toMatchObject({ bio: 'safe' });
+      expect(updated).not.toHaveProperty('isAdmin');
+    });
+
     it('translates the contract id onto _id', async () => {
       const created = await adapter.create(createInput());
 
@@ -255,6 +278,12 @@ describe('createUserAdapter', () => {
       });
     });
 
+    it('rejects usernames that violate the schema format', async () => {
+      await expect(adapter.create(createInput({ username: 'Bad Name' }))).rejects.toThrow(
+        /username/
+      );
+    });
+
     it('lets the local-account password requirement propagate', async () => {
       await expect(
         adapter.create({
@@ -398,6 +427,14 @@ describe('createUserAdapter', () => {
       await expect(adapter.update('not-an-object-id', { bio: 'x' })).rejects.toThrow(
         /Cast to ObjectId failed/
       );
+    });
+
+    it('cannot clear a password on update paths', async () => {
+      const created = await adapter.create(createInput());
+
+      const updated = await adapter.findOneAndUpdate({ id: created.id }, { password: '' });
+
+      expect(updated?.password).toBe('hashed-password');
     });
   });
 

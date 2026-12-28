@@ -3,6 +3,7 @@ import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError } from '../helpers/api.helper.js';
 import { readCookie } from '../helpers/request.helper.js';
+import { recordSecurityAudit, type SecurityAuditDeps } from '../helpers/security-audit.helper.js';
 import type { CredLocals } from '../types.js';
 
 /** Cookie that carries the double-submit CSRF token (readable by browser JS). */
@@ -71,7 +72,10 @@ const csrfCookieOptions = (config: ResolvedCredExpressConfig): CookieOptions => 
  * a token (login, registration, password reset), then every authenticated
  * state-changing route is protected.
  */
-export const createCsrfProtection = (config: ResolvedCredExpressConfig) => {
+export const createCsrfProtection = (
+  config: ResolvedCredExpressConfig,
+  deps?: SecurityAuditDeps
+) => {
   const cookieOptions = csrfCookieOptions(config);
 
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -92,6 +96,11 @@ export const createCsrfProtection = (config: ResolvedCredExpressConfig) => {
     }
 
     if (!tokensMatch(req.get(CSRF_HEADER_NAME), token)) {
+      recordSecurityAudit(req, deps, 'csrf_failure', {
+        reason: 'Missing or invalid CSRF token',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Invalid CSRF token', 403);
       return;
     }

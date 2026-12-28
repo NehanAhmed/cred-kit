@@ -1,3 +1,5 @@
+import type { PublicUser } from './auth.types.js';
+
 export type OAuthProvider = 'local' | 'google' | 'github';
 
 /**
@@ -35,5 +37,5 @@ export interface OAuthCallbackInput {
 export interface OAuthCallbackResult {
   accessToken: string;
   refreshToken: string;
-  user: { id: string; email: string; username: string; provider?: OAuthProvider };
+  user: PublicUser;
 }

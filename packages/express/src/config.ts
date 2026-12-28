@@ -88,15 +88,35 @@ export interface CredCookieConfig {
   sameSite?: CredSameSite;
   /** Optional cookie domain (for example `.example.com`). */
   domain?: string;
-  /** Access-token cookie path. Defaults to `/`. */
+  /**
+   * Access-token cookie path. Defaults to the configured `basePath` (or `/`
+   * when the router is mounted at the root) so the cookie is not attached to
+   * unrelated paths on the same origin.
+   */
   accessTokenPath?: string;
-  /** Access-token cookie lifetime. Defaults to 15 minutes. */
+  /**
+   * Access-token cookie lifetime. Defaults to the parsed `core.accessTokenExpiry`
+   * value and may not exceed it.
+   */
   accessTokenMaxAgeMs?: number;
   /**
    * Refresh-token cookie lifetime. Defaults to core's `refreshTokenTtlMs`
-   * (7 days unless overridden through `core`).
+   * and may not exceed it.
    */
   refreshTokenMaxAgeMs?: number;
+  /**
+   * Separate secret used to encrypt refresh-token cookies (at least 32
+   * characters). Defaults to an HKDF-derived key from `jwtSecret` with a
+   * refresh-cookie-specific context.
+   */
+  cookieEncryptionKey?: string;
+  /** Key version written into newly encrypted refresh cookies. Defaults to `1`. */
+  cookieKeyVersion?: number;
+  /**
+   * Previous encryption keys kept for decryption during rotation, keyed by
+   * the version id previously stored in the cookie.
+   */
+  cookiePreviousEncryptionKeys?: Record<string, string>;
 }
 
 /** Options for the optional health-check route mounted on the router. */
@@ -221,6 +241,9 @@ export interface ResolvedCredCookieConfig {
   accessTokenPath: string;
   accessTokenMaxAgeMs: number;
   refreshTokenMaxAgeMs: number;
+  cookieEncryptionKey?: string;
+  cookieKeyVersion: number;
+  cookiePreviousEncryptionKeys: Record<number, string>;
 }
 
 /** Fully validated configuration used by the router and controllers. */
@@ -231,6 +254,8 @@ export interface ResolvedCredExpressConfig {
   clientUrl: string;
   backendUrl: string;
   basePath: string;
+  /** Versioned auth prefix derived from `basePath`, used for links and cookies. */
+  authPathPrefix: string;
   oauth: CredOAuthConfig;
   cookies: ResolvedCredCookieConfig;
   rateLimits: CredRateLimits;
@@ -239,6 +264,8 @@ export interface ResolvedCredExpressConfig {
   jsonBodyLimit: string;
   logger: CredErrorLogger;
   health: ResolvedCredHealthConfig;
+  /** Exact origins accepted by the unsafe-request Origin/Referer check. */
+  allowedOrigins: string[];
 }
 
 /**
@@ -308,7 +335,7 @@ export const defaultCredRateLimits: CredRateLimits = {
   }
 };
 
-const AUDIT_ADAPTER_METHODS = ['create', 'find', 'count'] as const;
+const AUDIT_ADAPTER_METHODS = ['create', 'find', 'count', 'deleteMany'] as const;
 const EMAIL_ADAPTER_METHODS = ['sendEmailVerification', 'sendPasswordReset'] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -382,6 +409,80 @@ const readPositiveInteger = (name: string, value: unknown): number => {
   return value;
 };
 
+const readSecret = (name: string, value: unknown): string => {
+  if (typeof value !== 'string' || value.length < 32) {
+    throw new Error(`${PREFIX}: "${name}" must be a string of at least 32 characters`);
+  }
+
+  return value;
+};
+
+const DURATION_UNIT_MS: Record<string, number> = {
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+  w: 7 * 24 * 60 * 60 * 1000
+};
+
+const parseDurationMs = (name: string, value: string): number => {
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)$/i.exec(value.trim());
+  if (!match) {
+    throw new Error(
+      `${PREFIX}: "${name}" must be a duration such as "15m", "1h", or "7d", received "${value}"`
+    );
+  }
+
+  const amount = Number(match[1]);
+  const unit = DURATION_UNIT_MS[match[2].toLowerCase()];
+  const duration = Math.floor(amount * unit);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error(`${PREFIX}: "${name}" must be a positive duration, received "${value}"`);
+  }
+
+  return duration;
+};
+
+const siteKey = (url: string): string => {
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  const isIp = host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  if (isIp || host === 'localhost' || host.endsWith('.localhost')) {
+    return `${parsed.protocol}//${host}`;
+  }
+
+  const parts = host.split('.');
+  const twoPartSuffixes = new Set([
+    'co.uk',
+    'org.uk',
+    'co.jp',
+    'com.au',
+    'net.au',
+    'org.au',
+    'com.br',
+    'co.in',
+    'co.nz',
+    'co.za',
+    'com.sg',
+    'com.mx'
+  ]);
+  const lastTwo = parts.slice(-2).join('.');
+  const registrable =
+    twoPartSuffixes.has(lastTwo) && parts.length >= 3
+      ? parts.slice(-3).join('.')
+      : parts.length <= 2
+        ? host
+        : lastTwo;
+
+  return `${parsed.protocol}//${registrable}`;
+};
+
+const isSameSite = (left: string, right: string): boolean => siteKey(left) === siteKey(right);
+
+const allowedOriginsFor = (clientUrl: string, backendUrl: string): string[] =>
+  Array.from(new Set([new URL(clientUrl).origin, new URL(backendUrl).origin]));
+
 const readBoolean = (name: string, value: unknown, fallback: boolean): boolean => {
   if (value === undefined) return fallback;
 
@@ -444,6 +545,22 @@ const hasDatabaseAdapters = (value: Record<string, unknown>): boolean =>
  * Normalizes the two supported storage inputs into a runtime instruction:
  * build the bundled Mongo adapter, or use host-supplied core adapters.
  */
+const readStorageExtras = (value: Record<string, unknown>) => {
+  const auditRetentionMs =
+    value.auditRetentionMs === undefined
+      ? undefined
+      : readPositiveInteger('database.auditRetentionMs', value.auditRetentionMs);
+  if (value.mongooseOptions !== undefined && !isRecord(value.mongooseOptions)) {
+    throw new Error(`${PREFIX}: "database.mongooseOptions" must be an object`);
+  }
+  return {
+    ...(auditRetentionMs === undefined ? {} : { auditRetentionMs }),
+    ...(value.mongooseOptions === undefined
+      ? {}
+      : { mongooseOptions: value.mongooseOptions as CredMongoStorageOptions['mongooseOptions'] })
+  };
+};
+
 const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
   if (!isRecord(value)) {
     throw new Error(`${PREFIX}: "database" is required`);
@@ -459,6 +576,7 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
   }
 
   if (hasOptions) {
+    const extras = readStorageExtras(value);
     if (value.uri !== undefined && value.connection !== undefined) {
       throw new Error(`${PREFIX}: "database" must set either "uri" or "connection", not both`);
     }
@@ -466,7 +584,10 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
     if (value.uri !== undefined) {
       return {
         kind: 'mongoose',
-        options: { uri: readRequiredString('database.uri', value.uri) }
+        options: {
+          uri: readRequiredString('database.uri', value.uri),
+          ...extras
+        } as CredMongoStorageOptions
       };
     }
 
@@ -476,7 +597,7 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
 
     return {
       kind: 'mongoose',
-      options: { connection: value.connection } as unknown as CredMongoStorageOptions
+      options: { connection: value.connection, ...extras } as unknown as CredMongoStorageOptions
     };
   }
 
@@ -517,7 +638,10 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
  * Normalizes the two supported email inputs into a runtime instruction: build
  * the bundled `@cred-kit/smtp` service, or use a host-supplied core adapter.
  */
-const resolveEmail = (value: unknown): ResolvedCredEmail => {
+const resolveEmail = (
+  value: unknown,
+  context: { authPathPrefix: string; resetTokenTtlMs: number; logger: CredErrorLogger }
+): ResolvedCredEmail => {
   if (!isRecord(value)) {
     throw new Error(`${PREFIX}: "email" is required`);
   }
@@ -536,12 +660,35 @@ const resolveEmail = (value: unknown): ResolvedCredEmail => {
     );
   }
 
+  if (
+    value.authPathPrefix !== undefined &&
+    readRequiredString('email.authPathPrefix', value.authPathPrefix) !== context.authPathPrefix
+  ) {
+    throw new Error(
+      `${PREFIX}: "email.authPathPrefix" must match "${context.authPathPrefix}" derived from "basePath"`
+    );
+  }
+  if (
+    value.resetTokenTtlMs !== undefined &&
+    readPositiveInteger('email.resetTokenTtlMs', value.resetTokenTtlMs) !== context.resetTokenTtlMs
+  ) {
+    throw new Error(
+      `${PREFIX}: "email.resetTokenTtlMs" must match "core.resetTokenTtlMs" (${context.resetTokenTtlMs}ms)`
+    );
+  }
+  if (value.logger !== undefined && !isRecord(value.logger)) {
+    throw new Error(`${PREFIX}: "email.logger" must be an object`);
+  }
+
   return {
     kind: 'email-service',
     options: {
       ...value,
       EMAIL_FROM: readRequiredString('email.EMAIL_FROM', value.EMAIL_FROM),
-      BACKEND_URL: readUrl('email.BACKEND_URL', value.BACKEND_URL)
+      BACKEND_URL: readUrl('email.BACKEND_URL', value.BACKEND_URL),
+      authPathPrefix: context.authPathPrefix,
+      resetTokenTtlMs: context.resetTokenTtlMs,
+      logger: value.logger ?? context.logger
     } as unknown as CredEmailServiceOptions
   };
 };
@@ -549,7 +696,8 @@ const resolveEmail = (value: unknown): ResolvedCredEmail => {
 const resolveCookies = (
   overrides: CredCookieConfig | undefined,
   core: CredConfig,
-  isProduction: boolean
+  isProduction: boolean,
+  basePath: string
 ): ResolvedCredCookieConfig => {
   if (overrides !== undefined && !isRecord(overrides)) {
     throw new Error(`${PREFIX}: "cookies" must be an object`);
@@ -567,17 +715,65 @@ const resolveCookies = (
 
   const accessTokenPath = readRequiredString(
     'cookies.accessTokenPath',
-    input.accessTokenPath ?? '/'
+    input.accessTokenPath ?? (basePath === '' ? '/' : basePath)
   );
 
   if (!accessTokenPath.startsWith('/')) {
     throw new Error(`${PREFIX}: "cookies.accessTokenPath" must start with "/"`);
   }
 
+  const accessTokenExpiresInMs = parseDurationMs('core.accessTokenExpiry', core.accessTokenExpiry);
+  const accessTokenMaxAgeMs = readPositiveInteger(
+    'cookies.accessTokenMaxAgeMs',
+    input.accessTokenMaxAgeMs ?? accessTokenExpiresInMs
+  );
+  if (accessTokenMaxAgeMs > accessTokenExpiresInMs) {
+    throw new Error(
+      `${PREFIX}: "cookies.accessTokenMaxAgeMs" cannot exceed the access-token lifetime (${accessTokenExpiresInMs}ms)`
+    );
+  }
+
   const refreshTokenMaxAgeMs = readPositiveInteger(
     'cookies.refreshTokenMaxAgeMs',
     input.refreshTokenMaxAgeMs ?? core.refreshTokenTtlMs
   );
+  if (refreshTokenMaxAgeMs > core.refreshTokenTtlMs) {
+    throw new Error(
+      `${PREFIX}: "cookies.refreshTokenMaxAgeMs" cannot exceed "core.refreshTokenTtlMs" (${core.refreshTokenTtlMs}ms)`
+    );
+  }
+
+  const cookieEncryptionKey =
+    input.cookieEncryptionKey === undefined
+      ? undefined
+      : readSecret('cookies.cookieEncryptionKey', input.cookieEncryptionKey);
+  const cookieKeyVersion = readPositiveInteger(
+    'cookies.cookieKeyVersion',
+    input.cookieKeyVersion ?? 1
+  );
+  const previousKeys: Record<number, string> = {};
+  if (input.cookiePreviousEncryptionKeys !== undefined) {
+    if (!isRecord(input.cookiePreviousEncryptionKeys)) {
+      throw new Error(`${PREFIX}: "cookies.cookiePreviousEncryptionKeys" must be an object`);
+    }
+    for (const [keyVersion, secret] of Object.entries(input.cookiePreviousEncryptionKeys)) {
+      if (!/^[1-9]\d*$/.test(keyVersion)) {
+        throw new Error(
+          `${PREFIX}: "cookies.cookiePreviousEncryptionKeys" keys must be positive integers`
+        );
+      }
+      const version = Number(keyVersion);
+      if (version === cookieKeyVersion) {
+        throw new Error(
+          `${PREFIX}: "cookies.cookiePreviousEncryptionKeys" cannot reuse the current key version (${cookieKeyVersion})`
+        );
+      }
+      previousKeys[version] = readSecret(
+        `cookies.cookiePreviousEncryptionKeys.${keyVersion}`,
+        secret
+      );
+    }
+  }
 
   return {
     accessTokenName: readRequiredString(
@@ -592,11 +788,11 @@ const resolveCookies = (
     sameSite,
     domain: readOptionalString('cookies.domain', input.domain),
     accessTokenPath,
-    accessTokenMaxAgeMs: readPositiveInteger(
-      'cookies.accessTokenMaxAgeMs',
-      input.accessTokenMaxAgeMs ?? 15 * 60 * 1000
-    ),
-    refreshTokenMaxAgeMs
+    accessTokenMaxAgeMs,
+    refreshTokenMaxAgeMs,
+    cookieEncryptionKey,
+    cookieKeyVersion,
+    cookiePreviousEncryptionKeys: previousKeys
   };
 };
 
@@ -752,20 +948,22 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
   }
 
   const database = resolveDatabase(userConfig.database);
-  const email = resolveEmail(userConfig.email);
 
-  if (typeof userConfig.jwtSecret !== 'string') {
-    throw new Error(`${PREFIX}: "jwtSecret" is required and must be a string`);
-  }
+  const jwtSecretCheck = (): void => {
+    if (typeof userConfig.jwtSecret !== 'string') {
+      throw new Error(`${PREFIX}: "jwtSecret" is required and must be a string`);
+    }
 
-  try {
-    assertJwtSecret(userConfig.jwtSecret);
-  } catch (error) {
-    throw new Error(
-      `${PREFIX}: ${error instanceof Error ? error.message : 'invalid "jwtSecret" configuration'}`,
-      { cause: error }
-    );
-  }
+    try {
+      assertJwtSecret(userConfig.jwtSecret);
+    } catch (error) {
+      throw new Error(
+        `${PREFIX}: ${error instanceof Error ? error.message : 'invalid "jwtSecret" configuration'}`,
+        { cause: error }
+      );
+    }
+  };
+  jwtSecretCheck();
 
   const clientUrl = readUrl('clientUrl', userConfig.clientUrl);
   const backendUrl = readUrl('backendUrl', userConfig.backendUrl);
@@ -777,23 +975,53 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
     ...resolveCoreConfig(userConfig.core),
     passwordResetPageUrl
   };
+  const basePath = readBasePath(userConfig.basePath ?? '/api');
+  const authPathPrefix = `${basePath}/auth`;
   const isProduction = process.env.NODE_ENV === 'production';
+  const logger = resolveLogger(userConfig.logger);
+  const email = resolveEmail(userConfig.email, {
+    authPathPrefix,
+    resetTokenTtlMs: core.resetTokenTtlMs,
+    logger
+  });
+  const cookies = resolveCookies(userConfig.cookies, core, isProduction, basePath);
+
+  if (!isSameSite(clientUrl, backendUrl) && cookies.sameSite !== 'none') {
+    throw new Error(
+      `${PREFIX}: "clientUrl" and "backendUrl" are cross-site; configure "cookies.sameSite": "none" with "cookies.secure": true`
+    );
+  }
+
+  const resolvedDatabase: ResolvedCredDatabase =
+    database.kind === 'mongoose'
+      ? {
+          kind: 'mongoose',
+          options: {
+            ...database.options,
+            auditRetentionMs:
+              database.options.auditRetentionMs ??
+              readPositiveInteger('core.auditRetentionMs', core.auditRetentionMs)
+          } as CredMongoStorageOptions
+        }
+      : database;
 
   return {
-    database,
+    database: resolvedDatabase,
     email,
     jwtSecret: userConfig.jwtSecret,
     clientUrl,
     backendUrl,
-    basePath: readBasePath(userConfig.basePath ?? '/api'),
+    basePath,
+    authPathPrefix,
     oauth: resolveOAuth(userConfig.oauth),
-    cookies: resolveCookies(userConfig.cookies, core, isProduction),
+    cookies,
     rateLimits: resolveCredRateLimits(userConfig.rateLimits),
     rateLimitStoreFactory: resolveRateLimitStoreFactory(userConfig.rateLimitStoreFactory),
     core,
     jsonBodyLimit: readBodyLimit(userConfig.jsonBodyLimit),
-    logger: resolveLogger(userConfig.logger),
-    health: resolveHealth(userConfig.health)
+    logger,
+    health: resolveHealth(userConfig.health),
+    allowedOrigins: allowedOriginsFor(clientUrl, backendUrl)
   };
 };
 

@@ -1,4 +1,4 @@
-import type { EmailAdapter } from '@cred-kit/core';
+import { sanitizeErrorForLog, type EmailAdapter } from '@cred-kit/core';
 import { mongooseStorage, type MongooseStorage } from '@cred-kit/mongo-storage';
 import { emailService, type EmailService } from '@cred-kit/smtp';
 import type { CredDatabaseConfig, ResolvedCredExpressConfig } from './config.js';
@@ -87,7 +87,8 @@ export const createCoreRuntime = async (
       userDatabase: database.user,
       refreshTokenDatabase: database.refreshToken,
       auditDatabase: database.audit,
-      email
+      email,
+      logger: config.logger
     };
 
     let closed = false;
@@ -113,7 +114,10 @@ export const createCoreRuntime = async (
     try {
       await closeResources(resources);
     } catch (closeError) {
-      config.logger.error(`${PREFIX}: failed to release adapters after setup failure`, closeError);
+      config.logger.error(
+        `${PREFIX}: failed to release adapters after setup failure`,
+        sanitizeErrorForLog(closeError)
+      );
     }
 
     throw error;

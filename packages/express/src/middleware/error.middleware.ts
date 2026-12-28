@@ -1,4 +1,4 @@
-import { AuthError } from '@cred-kit/core';
+import { AuthError, sanitizeErrorForLog } from '@cred-kit/core';
 import type { ErrorRequestHandler } from 'express';
 import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError } from '../helpers/api.helper.js';
@@ -23,7 +23,7 @@ const isBodyParserError = (error: unknown): error is BodyParserError =>
  * internal details never leak to clients.
  */
 export const createErrorHandler = (config: ResolvedCredExpressConfig): ErrorRequestHandler => {
-  return (error, _req, res, next) => {
+  return (error, req, res, next) => {
     // Once headers are sent the response is owned by the host's error handler.
     if (res.headersSent) {
       next(error);
@@ -47,7 +47,10 @@ export const createErrorHandler = (config: ResolvedCredExpressConfig): ErrorRequ
       }
     }
 
-    config.logger.error('@cred-kit/express: unhandled request error', error);
+    config.logger.error(
+      '@cred-kit/express: unhandled request error',
+      sanitizeErrorForLog(error, { requestId: req.credRequestId })
+    );
     sendError(res, 'Internal server error', 500);
   };
 };

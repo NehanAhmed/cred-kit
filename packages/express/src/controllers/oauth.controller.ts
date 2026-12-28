@@ -2,7 +2,8 @@ import {
   AuthError,
   findOrCreateOAuthUser,
   linkOAuthAccount,
-  oauthCallback as completeOAuthCallback
+  oauthCallback as completeOAuthCallback,
+  sanitizeErrorForLog
 } from '@cred-kit/core';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { RequestHandler } from 'express';
@@ -14,21 +15,27 @@ import {
 import {
   clearAuthCookies,
   clearOAuthStateCookie,
+  clearOAuthVerifierCookie,
+  OAUTH_CODE_VERIFIER_COOKIE,
   OAUTH_STATE_COOKIE,
   setAuthCookies,
-  setOAuthStateCookie
+  setOAuthStateCookie,
+  setOAuthVerifierCookie
 } from '../helpers/cookie.helper.js';
 import {
   buildGitHubAuthorizationUrl,
   buildGoogleAuthorizationUrl,
+  createOAuthCodeChallenge,
   createOAuthLinkState,
   fetchGitHubProfile,
   fetchGoogleProfile,
+  generateOAuthCodeVerifier,
   isOAuthLinkState,
   verifyOAuthLinkState,
   type OAuthProfile
 } from '../helpers/oauth.helper.js';
 import { getAuthenticatedUser, getRequestContext, readCookie } from '../helpers/request.helper.js';
+import { recordSecurityAudit } from '../helpers/security-audit.helper.js';
 import type { CredCoreDeps, CredOAuthProvider } from '../types.js';
 
 export interface CredOAuthController {
@@ -59,6 +66,10 @@ export const createOAuthController = (
     backendUrl: config.backendUrl,
     basePath: config.basePath
   };
+  const securityDeps = {
+    auditDatabase: deps.auditDatabase,
+    logger: deps.logger ?? config.logger
+  };
 
   const loginRedirect = (error: string): string => `${config.clientUrl}/login?error=${error}`;
 
@@ -80,12 +91,16 @@ export const createOAuthController = (
         state = randomBytes(32).toString('hex');
       }
 
+      const codeVerifier = generateOAuthCodeVerifier();
+      const codeChallenge = createOAuthCodeChallenge(codeVerifier);
+
       setOAuthStateCookie(res, state, config);
+      setOAuthVerifierCookie(res, codeVerifier, config);
 
       const authorizationUrl =
         provider === 'google'
-          ? buildGoogleAuthorizationUrl(credentials, providerOptions, state)
-          : buildGitHubAuthorizationUrl(credentials, providerOptions, state);
+          ? buildGoogleAuthorizationUrl(credentials, providerOptions, state, codeChallenge)
+          : buildGitHubAuthorizationUrl(credentials, providerOptions, state, codeChallenge);
 
       res.redirect(authorizationUrl);
     };
@@ -93,34 +108,48 @@ export const createOAuthController = (
   const fetchProfile = (
     provider: CredOAuthProvider,
     credentials: CredOAuthProviderConfig,
-    code: string
+    code: string,
+    codeVerifier: string
   ): Promise<OAuthProfile> =>
     provider === 'google'
-      ? fetchGoogleProfile(credentials, providerOptions, code)
-      : fetchGitHubProfile(credentials, providerOptions, code);
+      ? fetchGoogleProfile(credentials, providerOptions, code, codeVerifier)
+      : fetchGitHubProfile(credentials, providerOptions, code, codeVerifier);
 
   const callback =
     (provider: CredOAuthProvider): RequestHandler =>
     async (req, res) => {
       const cookieState = readCookie(req, OAUTH_STATE_COOKIE);
       const queryState = readQueryString(req.query.state);
+      const codeVerifier = readCookie(req, OAUTH_CODE_VERIFIER_COOKIE);
 
       const isLinkFlow = cookieState !== undefined && isOAuthLinkState(cookieState);
       const failureRedirect = (reason: string): string =>
         isLinkFlow ? loginRedirect('oauth_link_failed') : loginRedirect(reason);
+      const auditStateMismatch = (reason: string): void => {
+        recordSecurityAudit(req, securityDeps, 'oauth_state_mismatch', { provider, reason });
+      };
 
       if (!cookieState || !queryState || !timingSafeStringEqual(cookieState, queryState)) {
+        auditStateMismatch('Missing or mismatched OAuth state');
         res.redirect(loginRedirect('oauth_state_mismatch'));
         return;
       }
 
       clearOAuthStateCookie(res, config);
+      clearOAuthVerifierCookie(res, config);
 
       const linkState = isLinkFlow
         ? verifyOAuthLinkState(cookieState, provider, config.jwtSecret)
         : null;
       if (isLinkFlow && !linkState) {
+        auditStateMismatch('Invalid or expired OAuth link state');
         res.redirect(loginRedirect('oauth_state_mismatch'));
+        return;
+      }
+
+      if (!codeVerifier) {
+        auditStateMismatch('Missing PKCE code verifier');
+        res.redirect(failureRedirect('oauth_state_mismatch'));
         return;
       }
 
@@ -144,9 +173,12 @@ export const createOAuthController = (
 
       let profile: OAuthProfile;
       try {
-        profile = await fetchProfile(provider, credentials, code);
+        profile = await fetchProfile(provider, credentials, code, codeVerifier);
       } catch (error) {
-        config.logger.error(`@cred-kit/express: ${provider} OAuth authentication failed`, error);
+        config.logger.error(
+          `@cred-kit/express: ${provider} OAuth authentication failed`,
+          sanitizeErrorForLog(error, { requestId: req.credRequestId })
+        );
         res.redirect(failureRedirect(`${provider}_auth_failed`));
         return;
       }
@@ -163,7 +195,10 @@ export const createOAuthController = (
             getRequestContext(req)
           );
         } catch (error) {
-          config.logger.error(`@cred-kit/express: ${provider} OAuth link failed`, error);
+          config.logger.error(
+            `@cred-kit/express: ${provider} OAuth link failed`,
+            sanitizeErrorForLog(error, { requestId: req.credRequestId })
+          );
           res.redirect(failureRedirect(`${provider}_auth_failed`));
           return;
         }
@@ -186,7 +221,8 @@ export const createOAuthController = (
             isEmailVerified: profile.isEmailVerified
           },
           deps,
-          config.core
+          config.core,
+          getRequestContext(req)
         );
 
         const result = await completeOAuthCallback(
@@ -205,13 +241,14 @@ export const createOAuthController = (
           getRequestContext(req)
         );
 
-        // A callback is reached through a cross-site redirect, so the auth
-        // cookies must use `lax` rather than the standard `strict` policy.
-        setAuthCookies(res, result, config, 'lax');
+        setAuthCookies(res, result, config);
 
         res.redirect(`${config.clientUrl}/auth/callback`);
       } catch (error) {
-        config.logger.error(`@cred-kit/express: ${provider} OAuth callback failed`, error);
+        config.logger.error(
+          `@cred-kit/express: ${provider} OAuth callback failed`,
+          sanitizeErrorForLog(error, { requestId: req.credRequestId })
+        );
         const reason =
           error instanceof AuthError && error.code === 'OAUTH_ACCOUNT_EXISTS'
             ? 'oauth_account_exists'

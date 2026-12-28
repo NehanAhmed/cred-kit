@@ -25,6 +25,39 @@ export interface User extends RegisterRequest {
   lastIp: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Number of verification emails sent in the current hourly window. */
+  verificationSendCount?: number;
+  /** Start of the current verification send window. */
+  verificationSendWindowAt?: Date | null;
+  /** When the latest password-reset email was sent; drives cooldown. */
+  resetPasswordSentAt?: Date | null;
+  /** Number of password-reset emails sent in the current hourly window. */
+  resetPasswordSendCount?: number;
+  /** Start of the current password-reset send window. */
+  resetPasswordSendWindowAt?: Date | null;
+}
+
+/**
+ * Public user DTO returned by every auth/profile service. Secrets and token
+ * hashes never appear here; storage adapters may carry richer `User` records
+ * internally.
+ */
+export interface PublicUser {
+  id: string;
+  username: string;
+  email: string;
+  bio?: string;
+  phoneNumber?: string;
+  gender?: 'male' | 'female' | 'other';
+  avatar: string | null;
+  provider: 'local' | 'github' | 'google';
+  isVerified: boolean;
+  googleId?: string;
+  githubId?: string;
+  lastLogin: Date | null;
+  lastIp: string | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export type RegisterRequest = {
@@ -81,4 +114,5 @@ export interface RefreshToken {
   tokenVersion?: number;
 }
 
-export type UserWithoutPassword = Omit<User, 'password'>;
+/** @deprecated Use `PublicUser`; kept as an alias for existing imports. */
+export type UserWithoutPassword = PublicUser;

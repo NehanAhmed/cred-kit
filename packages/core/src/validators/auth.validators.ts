@@ -1,4 +1,12 @@
 import * as z from 'zod';
+import {
+  isCommonPassword,
+  isValidUsername,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  normalizePassword,
+  normalizeUsername
+} from '../helpers/user.helper.js';
 
 const bioSchema = z.string().min(3).max(200).optional();
 const phoneSchema = z
@@ -7,18 +15,40 @@ const phoneSchema = z
   .optional();
 const genderSchema = z.enum(['male', 'female', 'other']).optional();
 
-const passwordSchema = z
+/**
+ * Canonical usernames are trimmed, NFKC-normalized, lowercase, and limited to
+ * the `[a-z0-9_.-]` allowlist with a reserved-name blocklist.
+ */
+export const usernameSchema = z.string().transform(normalizeUsername).refine(isValidUsername, {
+  message:
+    'Username must be 3-30 characters using only letters, numbers, ".", "_", or "-", and must not be reserved'
+});
+
+export const passwordSchema = z
   .string()
-  .min(8, 'Password must be at least 8 characters')
-  .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
-  .regex(/\d/, 'Password must contain at least one digit')
-  .max(25, 'Password must be below 30 characters.');
+  .transform(normalizePassword)
+  .pipe(
+    z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+      .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters`)
+      .refine(
+        (value) => Buffer.byteLength(value, 'utf8') <= PASSWORD_MAX_LENGTH,
+        `Password must be at most ${PASSWORD_MAX_LENGTH} bytes`
+      )
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/\d/, 'Password must contain at least one digit')
+      .refine(
+        (value) => !isCommonPassword(value),
+        'Password is too common. Please choose a less predictable password'
+      )
+  );
 
 export const loginSchema = z
   .object({
     email: z.email().optional(),
-    username: z.string().optional(),
-    password: z.string().min(1)
+    username: z.string().transform(normalizeUsername).pipe(z.string().min(1).max(30)).optional(),
+    password: z.string().min(1).max(128)
   })
   .refine((d) => d.email || d.username, { message: 'Email or username is required' });
 
@@ -36,14 +66,14 @@ export const resendVerificationSchema = z.object({
 });
 
 export const profileSchema = z.object({
-  username: z.string().min(3).max(30).optional(),
+  username: usernameSchema.optional(),
   bio: bioSchema,
   phoneNumber: phoneSchema,
   gender: genderSchema
 });
 
 export const registerSchema = z.object({
-  username: z.string().min(3).max(30),
+  username: usernameSchema,
   email: z.email(),
   password: passwordSchema,
   bio: bioSchema,
@@ -52,6 +82,6 @@ export const registerSchema = z.object({
 });
 
 export const passwordChangeSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1).max(128),
   newPassword: passwordSchema
 });

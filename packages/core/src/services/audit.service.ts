@@ -11,7 +11,7 @@ export async function getAuditLogs(
   config: Partial<CredConfig> = {}
 ) {
   const cfg = resolveConfig(config);
-  const page = Math.max(1, toFiniteInteger(input.page, 1));
+  const page = Math.min(cfg.auditMaxPage, Math.max(1, toFiniteInteger(input.page, 1)));
   const limit = Math.min(
     cfg.auditMaxLimit,
     Math.max(1, toFiniteInteger(input.limit, cfg.auditDefaultLimit))

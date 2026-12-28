@@ -33,6 +33,8 @@ export type HttpRequest = {
   method: 'GET' | 'POST';
   path: string;
   body?: unknown;
+  /** Optional caller-supplied deduplication/correlation key for provider requests. */
+  idempotencyKey?: string;
 };
 
 export type HttpClient = {
@@ -73,6 +75,9 @@ const HTTP_DEFAULTS = {
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
 const MAX_ERROR_DETAIL_LENGTH = 300;
+const MAX_ERROR_BODY_BYTES = 8 * 1024;
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -110,10 +115,17 @@ const normalizeBaseUrl = (provider: string, value: string): string => {
     throw new EmailApiError(provider, `base URL must be an absolute URL, received "${value}"`);
   }
 
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+  if (url.protocol === 'http:') {
+    if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+      throw new EmailApiError(
+        provider,
+        `base URL must use https (http is allowed only for localhost test endpoints), received "${url.protocol}"`
+      );
+    }
+  } else if (url.protocol !== 'https:') {
     throw new EmailApiError(
       provider,
-      `base URL must use http or https, received "${url.protocol}"`
+      `base URL must use https (or http for localhost test endpoints), received "${url.protocol}"`
     );
   }
 
@@ -122,6 +134,47 @@ const normalizeBaseUrl = (provider: string, value: string): string => {
   }
 
   return url.href.replace(/\/+$/, '');
+};
+
+/** Reads at most `limit` bytes so a hostile error body cannot exhaust memory. */
+const readBoundedText = async (response: Response, limit: number): Promise<string> => {
+  const body = response.body as
+    | (ReadableStream<Uint8Array> & { getReader?: () => ReadableStreamDefaultReader<Uint8Array> })
+    | null
+    | undefined;
+
+  if (body !== null && body !== undefined && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+
+    try {
+      while (total < limit) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        const remaining = limit - total;
+        const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        chunks.push(chunk);
+        total += chunk.byteLength;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    return new TextDecoder().decode(combined);
+  }
+
+  const text = await response.text();
+  return text.slice(0, limit);
 };
 
 const backoffDelay = (attempt: number, initialDelayMs: number, maxDelayMs: number): number => {
@@ -155,7 +208,7 @@ const readProviderMessage = async (response: Response): Promise<string | undefin
   let body: string;
 
   try {
-    body = await response.text();
+    body = await readBoundedText(response, MAX_ERROR_BODY_BYTES);
   } catch {
     return undefined;
   }
@@ -278,7 +331,11 @@ export const createHttpClient = (options: HttpClientOptions): HttpClient => {
 
   const request = async <T>(payload: HttpRequest): Promise<T> => {
     const url = `${baseUrl}${payload.path}`;
-    const idempotencyKey = randomUUID();
+    const suppliedKey =
+      typeof payload.idempotencyKey === 'string'
+        ? payload.idempotencyKey.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 128)
+        : '';
+    const idempotencyKey = suppliedKey === '' ? randomUUID() : suppliedKey;
 
     for (let attempt = 1; ; attempt += 1) {
       const controller = new AbortController();

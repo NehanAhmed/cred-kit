@@ -84,6 +84,10 @@ export const createAuditAdapter = (AuditLogModel: MongooseModel): AuditDatabaseA
 
     count: async (filter) => {
       return AuditLogModel.countDocuments(buildAuditFilter(filter)).exec();
+    },
+
+    deleteMany: async (filter) => {
+      await AuditLogModel.deleteMany(buildAuditFilter(filter)).exec();
     }
   };
 };

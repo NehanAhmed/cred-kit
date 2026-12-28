@@ -1,4 +1,4 @@
-import type { Model } from 'mongoose';
+import mongoose, { type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   hasSchemaIndex,
@@ -32,6 +32,45 @@ describe('getUserModel', () => {
 
   it('reuses the registered model instead of compiling it twice', () => {
     expect(getUserModel(database.connection)).toBe(User);
+  });
+
+  it('rejects a host model that collides with a cred-kit model name', () => {
+    database.connection.model('HostCollisionUser', new mongoose.Schema({ marker: String }));
+
+    expect(() =>
+      getUserModel(database.connection, 'HostCollisionUser', 'HostCollisionUsers')
+    ).toThrow(/incompatible schema/);
+  });
+
+  it('rejects usernames outside the lowercase allowlist format', async () => {
+    await expect(
+      User.create({
+        username: 'Admin User',
+        email: 'bad-username@example.com',
+        password: 'hashed-password'
+      })
+    ).rejects.toThrow(/username/);
+  });
+
+  it('enforces the username unique index case-insensitively', async () => {
+    await User.collection.insertOne({
+      username: 'MixedCase',
+      email: 'mixed-case@example.com',
+      password: 'hashed-password',
+      provider: 'local',
+      isVerified: false,
+      tokenVersion: 0,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+
+    await expect(
+      User.create({
+        username: 'mixedcase',
+        email: 'lowercase@example.com',
+        password: 'hashed-password'
+      })
+    ).rejects.toThrow(/duplicate key/i);
   });
 
   it('honours an explicit model name and collection', () => {
@@ -240,7 +279,13 @@ describe('getUserModel', () => {
   });
 
   it('declares the indexes required for lookups and OAuth uniqueness', () => {
-    expect(hasSchemaIndex(User, { username: 1 }, { unique: true })).toBe(true);
+    expect(
+      hasSchemaIndex(
+        User,
+        { username: 1 },
+        { unique: true, collation: { locale: 'en', strength: 2 } }
+      )
+    ).toBe(true);
     expect(hasSchemaIndex(User, { email: 1 }, { unique: true })).toBe(true);
     expect(
       hasSchemaIndex(User, {

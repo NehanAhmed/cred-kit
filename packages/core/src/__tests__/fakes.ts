@@ -84,11 +84,16 @@ export function buildUser(input: Partial<CreateUserInput> = {}, id: string): Use
     verificationTokenExpires: input.verificationTokenExpires ?? null,
     verificationTokenLookup: input.verificationTokenLookup ?? null,
     verificationSentAt: input.verificationSentAt ?? null,
+    verificationSendCount: input.verificationSendCount ?? 0,
+    verificationSendWindowAt: input.verificationSendWindowAt ?? null,
     unverifiedExpiresAt: input.unverifiedExpiresAt ?? null,
     tokenVersion: input.tokenVersion ?? 0,
     resetPasswordToken: input.resetPasswordToken ?? null,
     resetPasswordExpires: input.resetPasswordExpires ?? null,
     resetPasswordTokenLookup: input.resetPasswordTokenLookup ?? null,
+    resetPasswordSentAt: input.resetPasswordSentAt ?? null,
+    resetPasswordSendCount: input.resetPasswordSendCount ?? 0,
+    resetPasswordSendWindowAt: input.resetPasswordSendWindowAt ?? null,
     provider: input.provider ?? 'local',
     avatar: input.avatar ?? null,
     loginAttempts: input.loginAttempts ?? 0,
@@ -119,7 +124,9 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
   private assertUnique(input: Partial<User>, excludeId?: string): void {
     if (
       input.username !== undefined &&
-      this.users.some((u) => u.id !== excludeId && u.username === input.username)
+      this.users.some(
+        (u) => u.id !== excludeId && u.username.toLowerCase() === input.username!.toLowerCase()
+      )
     ) {
       throw new DuplicateKeyError('username');
     }
@@ -259,12 +266,24 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
     return this.logs.filter((log) => (filter.user === undefined ? true : log.user === filter.user))
       .length;
   }
+
+  async deleteMany(filter: AuditLogFilter): Promise<void> {
+    for (let i = this.logs.length - 1; i >= 0; i--) {
+      if (filter.user === undefined ? true : this.logs[i].user === filter.user) {
+        this.logs.splice(i, 1);
+      }
+    }
+  }
 }
 
 export class FakeEmail implements EmailAdapter {
   readonly verifications: Array<{ to: string; rawToken: string }> = [];
   readonly passwordResets: Array<{ to: string; rawToken: string; resetUrl: string }> = [];
   readonly oauthLinked: Array<{ to: string; provider: string }> = [];
+  readonly passwordChanged: Array<{ to: string }> = [];
+  readonly passwordResetCompleted: Array<{ to: string }> = [];
+  readonly accountDeleted: Array<{ to: string }> = [];
+  readonly newLogins: Array<{ to: string; ip?: string | null; userAgent?: string | null }> = [];
   verificationFails = false;
   passwordResetFails = false;
 
@@ -281,6 +300,25 @@ export class FakeEmail implements EmailAdapter {
 
   async sendOAuthAccountLinked(to: string, provider: string): Promise<void> {
     this.oauthLinked.push({ to, provider });
+  }
+
+  async sendPasswordChanged(to: string): Promise<void> {
+    this.passwordChanged.push({ to });
+  }
+
+  async sendPasswordResetCompleted(to: string): Promise<void> {
+    this.passwordResetCompleted.push({ to });
+  }
+
+  async sendAccountDeleted(to: string): Promise<void> {
+    this.accountDeleted.push({ to });
+  }
+
+  async sendNewLogin(
+    to: string,
+    details: { ip?: string | null; userAgent?: string | null }
+  ): Promise<void> {
+    this.newLogins.push({ to, ip: details.ip, userAgent: details.userAgent });
   }
 }
 

@@ -119,6 +119,11 @@ export const createAuthController = (
     },
 
     verifyEmail: async (req, res) => {
+      // The token is part of the URL path, so keep it out of Referer headers
+      // and never cache the redirect response.
+      res.set('Cache-Control', 'no-store');
+      res.set('Referrer-Policy', 'no-referrer');
+
       try {
         await verifyEmailUser(readRouteParam(req.params.token), deps, getRequestContext(req));
         res.redirect(`${config.clientUrl}/login?verified=true`);
@@ -142,15 +147,10 @@ export const createAuthController = (
     forgotPassword: async (req, res) => {
       const input = req.body as { email: string };
 
-      try {
-        await forgotPasswordUser(input, deps, getRequestContext(req), config.core);
-      } catch (error) {
-        // A failed send must not reveal that the account exists. Storage
-        // failures still propagate to the error handler.
-        if (!(error instanceof AuthError) || error.code !== 'EMAIL_SEND_FAILED') {
-          throw error;
-        }
-      }
+      // Email delivery is scheduled asynchronously by core and rolled back if
+      // the queue rejects it; the response stays generic in every outcome so
+      // the route cannot be used to enumerate accounts.
+      await forgotPasswordUser(input, deps, getRequestContext(req), config.core);
 
       sendSuccess(res, null, FORGOT_PASSWORD_MESSAGE);
     },

@@ -6,13 +6,16 @@ import {
 } from '../types/oauth.types.js';
 import {
   AuditDatabaseAdapter,
+  AuditErrorLogger,
   EmailAdapter,
+  EmailSendOptions,
   RefreshTokenDatabaseAdapter,
+  RequestAuditContext,
   UserDatabaseAdapter
 } from '../types/deps.types.js';
-import { User } from '../types/auth.types.js';
+import { PublicUser, User } from '../types/auth.types.js';
 import { generateAccessToken, generateRefreshTokenData } from '../helpers/auth.helper.js';
-import { logAuditEvent } from '../helpers/audit.helper.js';
+import { createAuditLogger } from '../helpers/audit.helper.js';
 import {
   assertRefreshTokenAdapterContract,
   assertUserAdapterContract
@@ -21,8 +24,18 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { DuplicateKeyError } from '../errors/duplicate-key-error.js';
 import { resolveConfig, type CredConfig } from '../config.js';
+import { sendBestEffort } from '../helpers/log.helper.js';
+import { isValidUsername, normalizeUsername, toPublicUser } from '../helpers/user.helper.js';
 
 const SYNTHETIC_OAUTH_DOMAINS = new Set(['github.oauth', 'google.oauth']);
+
+type AuthContext = RequestAuditContext;
+
+const emailOptions = (
+  requestId: string | undefined,
+  operation: string
+): EmailSendOptions | undefined =>
+  requestId ? { idempotencyKey: `${requestId}:${operation}` } : undefined;
 
 const isSyntheticOAuthEmail = (email: string): boolean => {
   const domain = email.trim().toLowerCase().split('@').pop();
@@ -36,17 +49,26 @@ const generateUniqueUsername = async (
   base: string,
   deps: { userDatabase: UserDatabaseAdapter }
 ): Promise<string> => {
-  const sanitized =
-    base
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '')
-      .slice(0, 25) || `user_${crypto.randomBytes(4).toString('hex')}`;
+  const sanitized = normalizeUsername(base)
+    .replace(/[^a-z0-9_.-]/g, '')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 24);
 
-  const exists = await deps.userDatabase.findOne({ username: sanitized });
-  if (!exists) return sanitized;
+  const fallback = `user_${crypto.randomBytes(4).toString('hex')}`;
+  const usableBase = sanitized.length >= 3 ? sanitized : fallback;
+  const candidate = isValidUsername(usableBase) ? usableBase : fallback;
 
-  const suffix = crypto.randomBytes(3).toString('hex');
-  return `${sanitized}_${suffix}`;
+  if (!(await deps.userDatabase.findOne({ username: candidate }))) return candidate;
+
+  const prefix = usableBase.slice(0, 23);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const suffix = crypto.randomBytes(3).toString('hex');
+    const next = `${prefix}_${suffix}`;
+    if (isValidUsername(next) && !(await deps.userDatabase.findOne({ username: next }))) {
+      return next;
+    }
+  }
+  return `user_${crypto.randomBytes(8).toString('hex')}`;
 };
 
 /**
@@ -56,11 +78,17 @@ const generateUniqueUsername = async (
  */
 export async function findOrCreateOAuthUser(
   input: FindOrCreateOAuthUserInput,
-  deps: { userDatabase: UserDatabaseAdapter; auditDatabase?: AuditDatabaseAdapter },
-  config: Partial<CredConfig> = {}
-): Promise<User> {
+  deps: {
+    userDatabase: UserDatabaseAdapter;
+    auditDatabase?: AuditDatabaseAdapter;
+    logger?: AuditErrorLogger;
+  },
+  config: Partial<CredConfig> = {},
+  context: AuthContext = {}
+): Promise<PublicUser> {
   const cfg = resolveConfig(config);
   assertUserAdapterContract(deps.userDatabase);
+  const audit = createAuditLogger(context, deps);
   const { provider, profileId, email, displayName, avatar, isEmailVerified } = input;
   const providerField = providerFieldFor(provider);
   const normalizedEmail = email?.trim().toLowerCase();
@@ -68,23 +96,20 @@ export async function findOrCreateOAuthUser(
   const existingByProvider = await deps.userDatabase.findOne({ [providerField]: profileId });
   if (existingByProvider) {
     if (isSyntheticOAuthEmail(existingByProvider.email)) {
-      await logAuditEvent(
-        {
-          user: existingByProvider.id,
-          action: 'oauth_login',
-          status: 'failure',
-          provider,
-          metadata: { reason: 'Legacy placeholder OAuth account must be re-linked' }
-        },
-        { auditDatabase: deps.auditDatabase }
-      );
+      audit({
+        user: existingByProvider.id,
+        action: 'oauth_login',
+        status: 'failure',
+        provider,
+        metadata: { reason: 'Legacy placeholder OAuth account must be re-linked' }
+      });
       throw new AuthError(
         'OAUTH_FAILED',
         'This account must be re-linked with a verified email address',
         401
       );
     }
-    return existingByProvider;
+    return toPublicUser(existingByProvider);
   }
 
   if (
@@ -93,15 +118,12 @@ export async function findOrCreateOAuthUser(
     normalizedEmail === '' ||
     isSyntheticOAuthEmail(normalizedEmail)
   ) {
-    await logAuditEvent(
-      {
-        action: 'oauth_login',
-        status: 'failure',
-        provider,
-        metadata: { reason: 'OAuth provider did not return a verified email' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      action: 'oauth_login',
+      status: 'failure',
+      provider,
+      metadata: { reason: 'OAuth provider did not return a verified email' }
+    });
     throw new AuthError(
       'EMAIL_NOT_VERIFIED',
       'OAuth provider did not return a verified email address',
@@ -111,16 +133,13 @@ export async function findOrCreateOAuthUser(
 
   const existingByEmail = await deps.userDatabase.findOne({ email: normalizedEmail });
   if (existingByEmail) {
-    await logAuditEvent(
-      {
-        user: existingByEmail.id,
-        action: 'oauth_login',
-        status: 'failure',
-        provider,
-        metadata: { reason: 'OAuth email matches an existing account; explicit linking required' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      user: existingByEmail.id,
+      action: 'oauth_login',
+      status: 'failure',
+      provider,
+      metadata: { reason: 'OAuth email matches an existing account; explicit linking required' }
+    });
     throw new AuthError(
       'OAUTH_ACCOUNT_EXISTS',
       'An account with this email already exists. Sign in and link this provider from account settings.',
@@ -134,7 +153,7 @@ export async function findOrCreateOAuthUser(
   );
 
   try {
-    return await deps.userDatabase.create({
+    const created = await deps.userDatabase.create({
       username,
       email: normalizedEmail,
       // The account never authenticates with a password, but the column
@@ -146,17 +165,15 @@ export async function findOrCreateOAuthUser(
       avatar: avatar || null,
       isVerified: true
     });
+    return toPublicUser(created);
   } catch (error: unknown) {
     if (error instanceof DuplicateKeyError) {
-      await logAuditEvent(
-        {
-          action: 'oauth_login',
-          status: 'failure',
-          provider,
-          metadata: { reason: 'OAuth account or identity already exists' }
-        },
-        { auditDatabase: deps.auditDatabase }
-      );
+      audit({
+        action: 'oauth_login',
+        status: 'failure',
+        provider,
+        metadata: { reason: 'OAuth account or identity already exists' }
+      });
       throw new AuthError(
         'OAUTH_ACCOUNT_EXISTS',
         'An account with this identity already exists. Sign in and link from account settings.',
@@ -179,11 +196,13 @@ export async function linkOAuthAccount(
     refreshTokenDatabase?: RefreshTokenDatabaseAdapter;
     email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
+    logger?: AuditErrorLogger;
   },
-  context: { ip?: string; userAgent?: string } = {}
-): Promise<User> {
+  context: AuthContext = {}
+): Promise<PublicUser> {
   assertUserAdapterContract(deps.userDatabase);
   if (deps.refreshTokenDatabase) assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  const audit = createAuditLogger(context, deps);
 
   const user = await deps.userDatabase.findOne({ id: input.userId });
   if (!user) {
@@ -192,7 +211,7 @@ export async function linkOAuthAccount(
 
   const providerField = providerFieldFor(input.provider);
   if (user[providerField] === input.profileId) {
-    return user;
+    return toPublicUser(user);
   }
   if (user[providerField] && user[providerField] !== input.profileId) {
     throw new AuthError(
@@ -235,26 +254,22 @@ export async function linkOAuthAccount(
     await deps.refreshTokenDatabase.deleteMany({ user: user.id }).catch(() => {});
   }
 
-  try {
-    await deps.email?.sendOAuthAccountLinked?.(updated.email, input.provider);
-  } catch {
-    // Notification delivery must not undo a completed link or fail the request.
-  }
-
-  await logAuditEvent(
-    {
-      user: updated.id,
-      action: 'oauth_login',
-      status: 'success',
-      ip: context.ip,
-      userAgent: context.userAgent,
-      provider: input.provider,
-      metadata: { reason: 'Provider explicitly linked to authenticated account' }
-    },
-    { auditDatabase: deps.auditDatabase }
+  sendBestEffort(
+    deps.email?.sendOAuthAccountLinked?.(updated.email, input.provider),
+    deps.logger,
+    'OAuth link notification error:',
+    context.requestId
   );
 
-  return updated;
+  audit({
+    user: updated.id,
+    action: 'oauth_login',
+    status: 'success',
+    provider: input.provider,
+    metadata: { reason: 'Provider explicitly linked to authenticated account' }
+  });
+
+  return toPublicUser(updated);
 }
 
 export async function oauthCallback(
@@ -262,62 +277,66 @@ export async function oauthCallback(
   deps: {
     userDatabase: UserDatabaseAdapter;
     refreshTokenDatabase: RefreshTokenDatabaseAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
+    logger?: AuditErrorLogger;
   },
   config: { jwtSecret: string } & Partial<CredConfig>,
-  context: { ip?: string; userAgent?: string } = {}
+  context: AuthContext = {}
 ): Promise<OAuthCallbackResult> {
   assertUserAdapterContract(deps.userDatabase);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  const audit = createAuditLogger(context, deps);
   const { user: suppliedUser, provider, profileId } = input;
   const userId = suppliedUser?.id;
 
-  const failureAudit = async (reason: string) => {
-    await logAuditEvent(
-      {
-        user: userId,
-        action: 'oauth_login',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        provider,
-        metadata: { reason }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+  const failureAudit = (reason: string) => {
+    audit({
+      user: userId,
+      action: 'oauth_login',
+      status: 'failure',
+      provider,
+      metadata: { reason }
+    });
   };
 
   if (!userId) {
-    await failureAudit('No user returned from OAuth provider');
+    failureAudit('No user returned from OAuth provider');
     throw new AuthError('OAUTH_FAILED', 'No user returned from OAuth provider', 401);
   }
 
   const user = await deps.userDatabase.findOne({ id: userId });
   if (!user) {
-    await failureAudit('User account no longer exists');
+    failureAudit('User account no longer exists');
     throw new AuthError('OAUTH_FAILED', 'User account no longer exists', 401);
   }
 
   const providerField = providerFieldFor(provider);
   if (user[providerField] !== profileId || !user.isVerified || isSyntheticOAuthEmail(user.email)) {
-    await failureAudit('Provider identity is not linked to a verified account');
+    failureAudit('Provider identity is not linked to a verified account');
     throw new AuthError('OAUTH_INVALID_USER', 'OAuth identity is not valid for this account', 401);
   }
 
+  const isFirstLogin = user.lastLogin === null || user.lastLogin === undefined;
+  const isNewIp = context.ip !== undefined && user.lastIp !== context.ip;
+  const shouldNotifyNewLogin = isFirstLogin || isNewIp;
+
   // Touching lastLogin/lastIp is best-effort bookkeeping, but a storage
   // failure must surface as an `AuthError`, never as a raw driver error.
+  let updatedUser: User = user;
   try {
     const updated = await deps.userDatabase.update(user.id, {
       lastLogin: new Date(),
       lastIp: context.ip || null
     });
     if (!updated) {
-      await failureAudit('User account no longer exists');
+      failureAudit('User account no longer exists');
       throw new AuthError('OAUTH_FAILED', 'User account no longer exists', 401);
     }
+    updatedUser = updated;
   } catch (error: unknown) {
     if (error instanceof AuthError) throw error;
-    await failureAudit('Failed to update login metadata');
+    failureAudit('Failed to update login metadata');
     throw new AuthError('OAUTH_FAILED', 'OAuth login failed. Please try again.', 401);
   }
 
@@ -347,21 +366,29 @@ export async function oauthCallback(
     throw new AuthError('REFRESH_TOKEN_CREATION_FAILED', 'Failed to create refresh token', 500);
   }
 
-  await logAuditEvent(
-    {
-      user: user.id,
-      action: 'oauth_login',
-      status: 'success',
-      ip: context.ip,
-      userAgent: context.userAgent,
-      provider
-    },
-    { auditDatabase: deps.auditDatabase }
-  );
+  if (shouldNotifyNewLogin) {
+    sendBestEffort(
+      deps.email?.sendNewLogin?.(
+        user.email,
+        { ip: context.ip ?? null, userAgent: context.userAgent ?? null },
+        emailOptions(context.requestId, 'new-login')
+      ),
+      deps.logger,
+      'New login notification error:',
+      context.requestId
+    );
+  }
+
+  audit({
+    user: user.id,
+    action: 'oauth_login',
+    status: 'success',
+    provider
+  });
 
   return {
     accessToken,
     refreshToken: rtData.rawToken,
-    user: { id: user.id, email: user.email, username: user.username, provider: user.provider }
+    user: toPublicUser(updatedUser)
   };
 }

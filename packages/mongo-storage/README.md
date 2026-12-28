@@ -8,9 +8,14 @@ audit logs — that implement those contracts against MongoDB.
 - **One runtime dependency**, `@cred-kit/core`, plus `mongoose` as a peer dependency
   supplied by the host application.
 - Models are registered on a connection, not globally, so multiple connections
-  (application, tests, workers) can coexist in one process.
+  (application, tests, workers) can coexist in one process. Existing host models
+  with a colliding name are rejected unless they carry the cred-kit schema marker.
 - `ready()` waits for the connection **and** for every model's indexes, so unique
-  token lookups, expiry indexes, and the unverified-account TTL exist before traffic.
+  token lookups, expiry indexes, the unverified-account TTL, and the audit TTL
+  exist before traffic.
+- URI connections apply fail-fast production defaults, require TLS for remote
+  hosts in production, and reject insecure TLS options. Audit retention is
+  configurable per storage instance.
 
 ## Contents
 
@@ -70,7 +75,13 @@ Pass a MongoDB connection string. The adapter creates and owns the connection.
 ```ts
 import { mongooseStorage } from '@cred-kit/mongo-storage';
 
-const storage = mongooseStorage({ uri: process.env.MONGO_URI! });
+const storage = mongooseStorage({
+  uri: process.env.MONGO_URI!,
+  // Optional Mongoose ConnectOptions for the ownership case (uri form):
+  mongooseOptions: { maxPoolSize: 10 },
+  // Optional audit-log TTL in milliseconds (defaults to 90 days):
+  auditRetentionMs: 90 * 24 * 60 * 60 * 1000
+});
 
 // Wait for the connection and for the model indexes to be ready before serving traffic.
 await storage.ready();
@@ -113,18 +124,26 @@ passed at runtime (for example from untyped JavaScript), `connection` wins and
 Creates the three adapters and returns the storage object.
 
 ```ts
-import type { Connection } from 'mongoose';
+import type { ConnectOptions, Connection } from 'mongoose';
+
+interface MongooseStorageBaseOptions {
+  mongooseOptions?: ConnectOptions;
+  auditRetentionMs?: number;
+}
 
 type MongooseStorageOptions =
-  | { uri: string; connection?: never }
-  | { connection: Connection; uri?: never };
+  | ({ uri: string; connection?: never } & MongooseStorageBaseOptions)
+  | ({ connection: Connection; uri?: never } & MongooseStorageBaseOptions);
 ```
 
 | Input | Result |
 |---|---|
-| `{ uri: string }` | Creates a dedicated connection with `mongoose.createConnection(uri)`. |
-| `{ connection: Connection }` | Uses the supplied connection as-is. |
+| `{ uri: string }` | Creates a dedicated connection with `mongoose.createConnection(uri, connectOptions)`. In production, fail-fast defaults are applied (`serverSelectionTimeoutMS`/`connectTimeoutMS` 10s, `socketTimeoutMS` 45s, `maxPoolSize` 10, `bufferCommands: false`), then overridden by `mongooseOptions`. Remote hosts must enable TLS in production (`mongodb+srv://`, `?tls=true`, `?ssl=true`, or `mongooseOptions.tls: true`); loopback hosts are exempt. |
+| `{ connection: Connection }` | Uses the supplied connection as-is. `mongooseOptions` is ignored (though insecure TLS options are still rejected if supplied). |
 | Neither, or a non-string/empty `uri` | Throws `Error('mongooseStorage: "uri" or "connection" is required')`. |
+| `auditRetentionMs` | Positive number of milliseconds for the audit-log TTL index; defaults to 90 days (`7776000000` ms). Throws if not finite or `<= 0`. |
+| Insecure TLS options | `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, `tlsInsecure`, or `sslValidate: false` throw regardless of environment. |
+| Existing colliding model | If the connection already has a model named `CredUser`, `CredRefreshToken`, `CredAuditLog` (or the custom name) whose schema does not carry the matching `credKitModel` marker, `mongooseStorage` throws instead of reusing an incompatible host model. |
 
 ### `MongooseStorage`
 
@@ -168,13 +187,13 @@ Implements `UserDatabaseAdapter`.
 
 | Method | Behavior |
 |---|---|
-| `findOne(filter)` | Finds one user. Drops `undefined` values, maps `id` to `_id`, and queries with `strictQuery: false`. An empty filter (or one containing only `undefined`) becomes `{}` and matches the first document. |
-| `create(input)` | Inserts a user with `strict: false` and saves it. The schema's pre-save hook applies. Duplicate unique keys become `DuplicateKeyError`. |
+| `findOne(filter)` | Finds one user. Drops `undefined` values, maps `id` to `_id`, queries with `strictQuery: false`, and applies the `en` strength-2 collation so username lookups are case-insensitive. An empty filter (or one containing only `undefined`) becomes `{}` and matches the first document. |
+| `create(input)` | Copies only the adapter's writable user-field allowlist into a new user document and saves it. The schema's pre-save hook applies. Duplicate unique keys become `DuplicateKeyError`. |
 | `delete(id)` | Deletes the document whose `_id` matches `id`. Missing documents are not an error; a malformed id rejects with Mongoose's cast error. |
-| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true` and `strict: false`. Strips `id`, `createdAt`, and `updatedAt`; writes `password` only when it is a non-empty string. Duplicate unique keys become `DuplicateKeyError`. |
+| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true`. Copies only the writable-field allowlist, strips `id`, `createdAt`, and `updatedAt`, and writes `password` only when it is a non-empty string. Duplicate unique keys become `DuplicateKeyError`. |
 | `findOneByTwoConditions(filter1, filter2)` | Returns the first user matching either non-empty filter (`$or`), with `id` mapped to `_id` in each. If both filters are empty after dropping `undefined`, returns `null`. |
 | `incrementLoginAttempts(id)` | Atomically increments `loginAttempts` (`$inc`) and returns the new value. Returns `0` when the user does not exist. |
-| `findOneAndUpdate(condition, updates)` | Atomic conditional update. Maps `id` to `_id`, drops `undefined` values, and passes comparison operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, …) through untouched. An empty condition becomes `{}` and updates the first matching document; returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. |
+| `findOneAndUpdate(condition, updates)` | Atomic conditional update. Maps `id` to `_id`, drops `undefined` values, passes comparison operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, …) through untouched, uses the writable-field allowlist, and runs validators. The schema also rejects empty/null password updates in its `findOneAndUpdate`/`updateOne`/`updateMany` pre-hook. An empty condition becomes `{}` and updates the first matching document; returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. |
 
 ### `storage.refreshToken`
 
@@ -198,6 +217,7 @@ Implements `AuditDatabaseAdapter`.
 | `create(entry)` | Inserts an audit entry and returns it. No duplicate-key translation. |
 | `find(filter, options)` | Returns entries newest first (`createdAt: -1`, then `_id: -1` as a tie-breaker), applying `options.skip` and `options.limit`. Only `filter.user` is applied; an undefined `user` means no filter. |
 | `count(filter)` | Counts entries, applying only `filter.user`. |
+| `deleteMany(filter)` | Deletes entries matching `filter.user` (the only filter field applied). An undefined `user` becomes `{}`, which deletes all audit logs; core uses `deleteMany({ user })` during account deletion. |
 
 Pagination normalization in `find`:
 
@@ -214,15 +234,17 @@ Schemas live in `src/models` and are compiled per connection. All schemas use
 
 | Field | Type | Default / constraint |
 |---|---|---|
-| `username` | String | Required, unique |
+| `username` | String | Required; 3–30 characters matching `/^[a-z0-9_.-]{3,30}$/` |
 | `email` | String | Required, unique |
-| `password` | String | Optional at the schema level |
+| `password` | String | Optional at the schema level; the pre-save hook requires it for `provider: 'local'` |
 | `bio` | String | Optional |
 | `phoneNumber` | String | Optional |
 | `gender` | String | `male \| female \| other \| null`, default `null` |
 | `isVerified` | Boolean | Default `false` |
 | `tokenVersion` | Number | Default `0`, minimum `0`; bumped to revoke issued sessions |
 | `verificationSentAt` | Date | Default `null`; drives the resend-verification cooldown |
+| `verificationSendCount` | Number | Default `0`, minimum `0`; hourly resend cap counter |
+| `verificationSendWindowAt` | Date | Default `null`; start of the hourly resend window |
 | `unverifiedExpiresAt` | Date | Default `null`; TTL expiration for unverified accounts |
 | `verificationToken` | String | Default `null` |
 | `verificationTokenExpires` | Date | Default `null` |
@@ -230,8 +252,11 @@ Schemas live in `src/models` and are compiled per connection. All schemas use
 | `resetPasswordToken` | String | Default `null` |
 | `resetPasswordExpires` | Date | Default `null` |
 | `resetPasswordTokenLookup` | String | Default `null` |
-| `googleId` | String | Optional |
-| `githubId` | String | Optional |
+| `resetPasswordSentAt` | Date | Default `null`; drives the password-reset cooldown |
+| `resetPasswordSendCount` | Number | Default `0`, minimum `0`; hourly reset cap counter |
+| `resetPasswordSendWindowAt` | Date | Default `null`; start of the hourly reset window |
+| `googleId` | String | Optional; sparse unique index |
+| `githubId` | String | Optional; sparse unique index |
 | `provider` | String | `local \| github \| google`, default `local` |
 | `avatar` | String | Default `null` |
 | `loginAttempts` | Number | Default `0` |
@@ -241,7 +266,8 @@ Schemas live in `src/models` and are compiled per connection. All schemas use
 
 Indexes:
 
-- Unique indexes on `username` and `email` from the field definitions.
+- Unique index on `email`.
+- Unique index on `username` with collation `{ locale: 'en', strength: 2 }`, so case-insensitive duplicates are rejected; `user.findOne` applies the same collation.
 - Compound non-unique indexes on `{ verificationToken, verificationTokenExpires }`
   and `{ resetPasswordToken, resetPasswordExpires }`.
 - Unique **partial** indexes on `verificationTokenLookup` and
@@ -256,10 +282,12 @@ Indexes:
   document.
 
 Pre-save hook: a user with `provider === 'local'` must have a password, otherwise
-`save()` throws `Error('Password is required for local accounts')`. Update paths
-(`update`, `findOneAndUpdate`) do not run the hook; the user adapter compensates
-by dropping empty passwords from updates. Legacy documents without `tokenVersion`
-are mapped to version `0` when read.
+`save()` throws `Error('Password is required for local accounts')`. Update paths do
+not run `pre('save')`; the schema registers a `pre('findOneAndUpdate')` /
+`pre('updateOne')` / `pre('updateMany')` guard that throws the same error if an
+update sets `password` to a non-string or empty value, and the user adapter also
+drops empty passwords and copies only its writable-field allowlist on update.
+Legacy documents without `tokenVersion` are mapped to version `0` when read.
 
 ### RefreshToken
 
@@ -289,15 +317,17 @@ Indexes:
 | `user` | ObjectId | Default `null`, `ref: 'User'` |
 | `action` | String | Required, enum values from `AUDIT_ACTIONS` in `@cred-kit/core` |
 | `status` | String | Required, `success \| failure` |
-| `ip` | String | Default `null` |
-| `userAgent` | String | Default `null` |
+| `ip` | String | Default `null`, max length 64 |
+| `userAgent` | String | Default `null`, max length 256 |
 | `provider` | String | `local \| google \| github \| null`, default `null` |
+| `requestId` | String | Default `null`, max length 128 |
 | `metadata` | Mixed | Default `null` (arbitrary shape, not schema-validated) |
 
 Indexes:
 
 - `{ user: 1, createdAt: -1 }` for per-user history queries.
-- TTL index on `createdAt` with `expireAfterSeconds: 7776000` (90 days).
+- TTL index on `createdAt` with `expireAfterSeconds` derived from the configured
+  retention (`Math.floor(auditRetentionMs / 1000)`; default `7776000`, 90 days).
 
 ### Model registration
 
@@ -307,12 +337,20 @@ Indexes:
 | `CredRefreshToken` | `RefreshToken` | `getRefreshModel` |
 | `CredAuditLog` | `AuditLog` | `getAuditModel` |
 
-Each factory returns `connection.models[name]` when that model is already
-registered on the connection, otherwise it compiles and registers the schema.
-This keeps model names per connection, avoiding collisions between an
-application connection and a test connection in the same process. It also means
-an existing model registered under one of these names on the same connection is
-reused as-is.
+Each factory calls `resolveCredKitModel`, which reuses `connection.models[name]`
+only when that existing model's schema carries the matching `credKitModel`
+marker (`user`, `refreshToken`, or `auditLog`) stored in schema options.
+Otherwise it compiles and registers the schema with that marker. This keeps
+model names per connection, avoiding collisions between an application
+connection and a test connection in the same process, and prevents the adapter
+from silently binding to an unrelated host model that happens to use one of the
+same names — a host collision throws an error with a message naming the model.
+Use a different connection if you need to keep such a host model.
+
+`mongooseStorage` applies production connection defaults and TLS validation only
+when it owns a connection created from `uri`; an injected `connection` is used
+as-is. Insecure TLS options are rejected whenever `mongooseOptions` is supplied,
+even for an injected connection.
 
 Index creation follows Mongoose's normal `autoIndex` behavior for the host
 connection. `ready()` explicitly waits for each model's `init()`, so with the
@@ -344,6 +382,9 @@ The adapters expose single-document atomic operations:
 - `refreshToken.findOneAndUpdate` and `user.findOneAndUpdate` sanitize input but
   send it to MongoDB as one operation.
 - `user.incrementLoginAttempts` uses `$inc` and returns the resulting counter.
+- There are no cross-collection transactions: refresh-token rotation claims one
+  token atomically and creates the successor as a separate write; callers are
+  responsible for the documented best-effort cleanup semantics around failures.
 
 ### Duplicate-key translation
 
@@ -365,9 +406,13 @@ declares no unique indexes.
 
 - `id`, `createdAt`, and `updatedAt` cannot be reassigned through user or
   refresh-token updates.
+- `user.create`, `user.update`, and `user.findOneAndUpdate` copy only the
+  adapter's writable user-field allowlist, so unexpected input (including
+  prototype-polluting or schema-extension keys) cannot reach the database.
 - A user's `password` is written only when the update contains a non-empty
-  string. Empty strings, `null`, and `undefined` are dropped, so an update
-  cannot clear a password and bypass the local-account rule.
+  string. Empty strings, `null`, and `undefined` are dropped, and the schema's
+  update pre-hooks also reject empty/null password updates, so an update cannot
+  clear a password and bypass the local-account rule.
 - `user.delete` and `refreshToken.delete` do not throw when no document
   matches.
 
@@ -376,14 +421,20 @@ declares no unique indexes.
 The adapters are written against `@cred-kit/core` types, not against a fixed
 Mongoose schema:
 
-- `user.create` and `refreshToken.create` use `strict: false` so contract fields
-  missing from an older schema revision (for example token lookup ids) are still
+- `user.create` and user update paths copy only the writable-field allowlist
+  (`username`, `email`, `password`, profile fields, verification/reset token
+  and send-window counters, provider ids, lockout/login fields) and use schema
+  validation; host-added custom fields are not persisted through this adapter.
+- `refreshToken.create`, `refreshToken.update`, and
+  `refreshToken.findOneAndUpdate` use `strict: false` so contract fields missing
+  from an older schema revision (for example token lookup ids) are still
   persisted.
 - User and refresh-token reads use `strictQuery: false` so filters on those
   fields are not silently stripped.
-- User and refresh-token updates use `strict: false` for the same reason.
 - `Model<any>` is used intentionally: the concrete document type belongs to the
   host application's schema.
+- Listing the user fields explicitly means new core user fields are only
+  writable after they are added to the adapter allowlist and schema.
 
 ## Caveats and edge cases
 
@@ -401,9 +452,20 @@ before relying on the adapters:
 - `refreshToken.delete` matches on the `token` hash value, not on `id`.
 - `refreshToken.deleteMany({})` and `refreshToken.deleteMany({ user: undefined })`
   throw instead of deleting everything. Pass at least one filtered field.
-- `auditLogs.find` ignores every filter field except `user`, including `action`,
-  `status`, and date ranges; `auditLogs.count` does the same.
+- `auditLogs.find`, `auditLogs.count`, and `auditLogs.deleteMany` apply only the
+  `user` filter field and ignore `action`, `status`, and date ranges.
+  `auditLogs.deleteMany({})` removes all audit logs; core only calls it with an
+  explicit user id during account deletion.
 - `auditLogs.find` treats a limit of `0` as `1`, not as "all".
+- `user` write validators and the update password pre-hook run on
+  `create`/`update`/`findOneAndUpdate`; raw host model writes can still bypass
+  adapter allowlists.
+- Production TLS enforcement and fail-fast connection defaults apply only when
+  `mongooseStorage` owns the connection via `uri`. Passing an existing
+  `connection` skips them because the host already configured that connection.
+- Existing host models under the `CredUser`/`CredRefreshToken`/`CredAuditLog`
+  names cause `mongooseStorage` to throw unless they were registered by
+  cred-kit (schema marker `credKitModel`) on that connection.
 - `auditLogs.find` does not expose a document id; use `createdAt` and
   pagination offsets. The `_id` tie-breaker keeps ordering deterministic.
 - Mongoose casts schema-typed paths (such as `user` ObjectIds) during queries;
@@ -421,10 +483,16 @@ before relying on the adapters:
 | Error | Thrown when |
 |---|---|
 | `Error('mongooseStorage: "uri" or "connection" is required')` | Neither option is provided, or `uri` is empty/not a string. |
+| `Error('mongooseStorage: "auditRetentionMs" must be a positive number')` | `auditRetentionMs` is non-finite or `<= 0`. |
+| `Error('mongooseStorage: "uri" must be a valid MongoDB connection string')` | `uri` cannot be parsed as a URL. |
+| `Error('mongooseStorage: "uri" must start with mongodb:// or mongodb+srv://')` | `uri` uses another scheme. |
+| `Error('mongooseStorage: remote MongoDB connections must enable TLS ...')` | Production `mongodb://` URI targets a non-loopback host without TLS. |
+| `Error('mongooseStorage: insecure TLS options ... are not allowed')` | `mongooseOptions` sets `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, `tlsInsecure`, or `sslValidate: false`. |
+| `Error('cred-kit: model "<name>" already exists on this connection with an incompatible schema; ...')` | A colliding host model lacks the matching `credKitModel` marker. |
 | `Error('deleteMany requires at least one filter field')` | `refreshToken.deleteMany` receives an empty filter or one containing only `undefined` values after sanitization. |
-| `Error('Password is required for local accounts')` | A local user is saved without a password (pre-save hook). |
+| `Error('Password is required for local accounts')` | A local user is saved without a password (pre-save hook), or an update sets an empty/non-string password (pre-update hook). |
 | `DuplicateKeyError` | A unique index rejects `user.create`, `user.update`, `user.findOneAndUpdate`, `refreshToken.create`, `refreshToken.update`, or `refreshToken.findOneAndUpdate`. |
-| `ValidationError` | Mongoose schema validation rejects a create/update (for example an invalid enum or missing required field). |
+| `ValidationError` | Mongoose schema validation rejects a create/update (for example an invalid enum, invalid username, missing required field, or failed `runValidators`). |
 | `TypeError('Expected a Mongoose document or a plain object')` | A mapper receives a non-object value. |
 | `Error('Cannot map a user document without an _id')` | A user document without `_id` reaches the mapper. |
 
@@ -456,6 +524,7 @@ packages/mongo-storage/
 │   │   └── database.helper.ts       filter translation (id -> _id, drop undefined)
 │   ├── models/
 │   │   ├── model-names.ts           registered model name constants
+│   │   ├── model.helper.ts          schema-marker check/reuse for connection models
 │   │   ├── user.model.ts            CredUser schema + factory
 │   │   ├── refresh-token.model.ts   CredRefreshToken schema + factory
 │   │   └── audit-log.model.ts       CredAuditLog schema + factory
@@ -483,11 +552,13 @@ Run these from `packages/mongo-storage`, or from the repository root with
 | `pnpm test` | Runs the Vitest suite once (`vitest run`). |
 | `pnpm test:watch` | Runs Vitest in watch mode. |
 
-The suite currently contains **195 tests across 10 files**. It uses
+The suite currently contains **213 tests across 10 files**. It uses
 `mongodb-memory-server`, so the first run downloads a MongoDB binary. Files run
 serially. The suite also runs `@cred-kit/adapter-conformance` against the bundled
 adapters to prove they satisfy core's storage contract, including atomic
-compare-and-set, query operators, duplicate-key translation, and safe deletion.
+compare-and-set, query operators, duplicate-key translation, safe deletion,
+schema-marker collision handling, production connection/TLS validation, user
+write allowlists, audit retention, and the send-window/password-guard behavior.
 The `prepack` script runs the build before packing/publishing so `dist/` matches `src/`.
 
 ## Design boundaries

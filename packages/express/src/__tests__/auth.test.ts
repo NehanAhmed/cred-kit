@@ -76,7 +76,8 @@ describe('auth routes', () => {
     expect(register.body).toEqual({
       success: true,
       message: 'User registered successfully. Verify your email first.',
-      data: {}
+      data: {},
+      requestId: expect.any(String)
     });
     expect(fakes.users.users).toHaveLength(1);
     expect(fakes.users.users[0].isVerified).toBe(false);
@@ -106,7 +107,8 @@ describe('auth routes', () => {
     expect(forgot.body).toEqual({
       success: true,
       message: FORGOT_PASSWORD_MESSAGE,
-      data: null
+      data: null,
+      requestId: expect.any(String)
     });
     expect(fakes.email.passwordResets).toHaveLength(1);
 
@@ -193,7 +195,8 @@ describe('auth routes', () => {
     expect(resend.body).toEqual({
       success: true,
       message: RESEND_VERIFICATION_MESSAGE,
-      data: null
+      data: null,
+      requestId: expect.any(String)
     });
     expect(fakes.email.verifications).toHaveLength(2);
 
@@ -225,6 +228,27 @@ describe('auth routes', () => {
 
     expect(verify.status).toBe(302);
     expect(verify.headers.location).toBe('http://localhost:3000/login?verified=false');
+    expect(verify.headers['cache-control']).toBe('no-store');
+    expect(verify.headers['referrer-policy']).toBe('no-referrer');
+  });
+
+  it('sets no-store/no-referrer and treats verification replay as success', async () => {
+    const { app, fakes } = createTestApp();
+    await request(app).post('/api/auth').send(TEST_USER).expect(201);
+    const verification = fakes.email.verifications.at(-1);
+    if (!verification) throw new Error('registration did not send an email');
+
+    const first = await request(app).get(`/api/auth/verify-email/${verification.rawToken}`);
+    expect(first.status).toBe(302);
+    expect(first.headers.location).toBe('http://localhost:3000/login?verified=true');
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.headers['referrer-policy']).toBe('no-referrer');
+
+    const replay = await request(app).get(`/api/auth/verify-email/${verification.rawToken}`);
+    expect(replay.status).toBe(302);
+    expect(replay.headers.location).toBe('http://localhost:3000/login?verified=true');
+    expect(replay.headers['cache-control']).toBe('no-store');
+    expect(replay.headers['referrer-policy']).toBe('no-referrer');
   });
 
   it('logs in with email, sets auth cookies, and omits the password', async () => {
@@ -250,7 +274,7 @@ describe('auth routes', () => {
 
     expect(accessCookie).toContain('HttpOnly');
     expect(accessCookie).toContain('SameSite=Strict');
-    expect(accessCookie).toContain('Path=/');
+    expect(accessCookie).toContain('Path=/api');
     expect(accessCookie).not.toContain('Secure');
 
     expect(refreshCookie).toContain('HttpOnly');
@@ -297,7 +321,8 @@ describe('auth routes', () => {
     expect(profile.body).toEqual({
       success: false,
       message: 'Unauthorized',
-      error: 'Unauthorized'
+      error: 'Unauthorized',
+      requestId: expect.any(String)
     });
   });
 
@@ -609,7 +634,8 @@ describe('auth routes', () => {
     expect(profile.body).toEqual({
       success: false,
       message: 'Internal server error',
-      error: 'Internal server error'
+      error: 'Internal server error',
+      requestId: expect.any(String)
     });
     expect(logger.error).toHaveBeenCalled();
   });

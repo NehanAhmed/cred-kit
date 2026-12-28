@@ -24,7 +24,9 @@ export type AuthErrorCode =
   | 'SESSION_CHANGED'
   | 'OAUTH_ACCOUNT_EXISTS'
   | 'OAUTH_LINK_INVALID'
-  | 'DUPLICATE_KEY';
+  | 'DUPLICATE_KEY'
+  | 'INVALID_USERNAME'
+  | 'INVALID_PASSWORD';
 
 export class AuthError extends Error {
   constructor(

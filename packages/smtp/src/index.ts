@@ -6,6 +6,7 @@ import { createResendSender, type resendOptions } from './lib/resend.js';
 export type { smtpOptions, smtpTimeouts } from './lib/transporter.js';
 export type { resendOptions, ResendSender } from './lib/resend.js';
 export type { FetchLike, HttpClient, RetryOptions } from './lib/http.js';
+export type { EmailSendOptions, NewLoginDetails } from '@cred-kit/core';
 export { EmailApiError } from './lib/http.js';
 export type { EmailSender, OutboundEmail } from './helpers/email.helper.js';
 
@@ -13,19 +14,26 @@ const PREFIX = '@cred-kit/smtp';
 
 export type EmailProvider = 'smtp' | 'resend';
 
+export interface EmailServiceLogger {
+  info?(...args: unknown[]): void;
+  error?(...args: unknown[]): void;
+}
+
 export type emailServiceOptions = smtpOptions &
   resendOptions & {
-    /** Transport to use. Defaults to auto-detection (see `resolveProvider`). */
+    /** Transport to use. Required in production or when both SMTP and Resend are configured. */
     provider?: EmailProvider;
+    /** Optional logger used to report the selected provider at startup. */
+    logger?: EmailServiceLogger;
     /** Envelope sender used for every message. */
     EMAIL_FROM: string;
     /** Public base URL used to build verification and reset links. */
     BACKEND_URL: string;
     /**
      * Public path prefix for the auth routes, used in verification links.
-     * Defaults to `/api/auth`. It must match the path where the host mounts the
-     * router; it is configured independently of the express adapter's
-     * `basePath`. Password-reset links are built by core/client configuration.
+     * Defaults to `/api/auth`. Express derives/validates this from `basePath`
+     * when it constructs the bundled service. Password-reset links are built
+     * by core/client configuration.
      */
     authPathPrefix?: string;
     /** IANA time zone used for the reset-link expiry. Defaults to `UTC`. */
@@ -43,6 +51,8 @@ export type emailServiceOptions = smtpOptions &
 export interface EmailService {
   /** Core's email contract, backed by the selected transport. */
   EMAIL: EmailAdapter;
+  /** The transport selected for this service. */
+  provider: EmailProvider;
   /** Opens a connection/authenticates against the selected provider. */
   verify(): Promise<void>;
   /** Releases transport resources. Call this during application shutdown. */
@@ -61,7 +71,7 @@ const isConfigured = (value: unknown): boolean => typeof value === 'string' && v
  * existing SMTP deployment move to the API by adding one environment variable.
  */
 export const resolveProvider = (
-  options: Pick<emailServiceOptions, 'provider' | 'RESEND_API_KEY'>
+  options: Pick<emailServiceOptions, 'provider' | 'RESEND_API_KEY' | 'SMTP_HOST'>
 ): EmailProvider => {
   if (options.provider !== undefined && !PROVIDERS.includes(options.provider)) {
     throw new Error(
@@ -72,6 +82,18 @@ export const resolveProvider = (
   }
 
   if (options.provider !== undefined) return options.provider;
+
+  if (isConfigured(options.RESEND_API_KEY) && isConfigured(options.SMTP_HOST)) {
+    throw new Error(
+      `${PREFIX}: "provider" is required when both SMTP_HOST and RESEND_API_KEY are configured`
+    );
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      `${PREFIX}: "provider" must be set explicitly to "smtp" or "resend" in production`
+    );
+  }
 
   return isConfigured(options.RESEND_API_KEY) ? 'resend' : 'smtp';
 };
@@ -93,6 +115,7 @@ export async function emailService(options: emailServiceOptions): Promise<EmailS
   }
 
   const provider = resolveProvider(options);
+  options.logger?.info?.(`${PREFIX}: selected email provider "${provider}"`);
   const {
     EMAIL_FROM,
     BACKEND_URL,
@@ -148,5 +171,5 @@ export async function emailService(options: emailServiceOptions): Promise<EmailS
     }
   }
 
-  return { EMAIL, verify, close };
+  return { EMAIL, provider, verify, close };
 }

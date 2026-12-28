@@ -1,3 +1,4 @@
+import { sanitizeErrorForLog } from '@cred-kit/core';
 import type { Router } from 'express';
 import { resolveCredConfig, type CredExpressConfig } from './config.js';
 import { createRouter } from './router.js';
@@ -55,7 +56,7 @@ export const credExpress = async (userConfig: CredExpressConfig): Promise<CredEx
     } catch (closeError) {
       config.logger.error(
         '@cred-kit/express: failed to release adapters after router construction failed',
-        closeError
+        sanitizeErrorForLog(closeError)
       );
     }
 
