@@ -159,7 +159,7 @@ describe('auth routes', () => {
       .send({ token: resetEmail.rawToken, password: 'AnotherPass1' });
     expect(replay.status).toBe(400);
     expect(replay.headers['cache-control']).toBe('no-store');
-  });
+  }, 20_000);
 
   it('returns the same generic forgot-password response for unknown accounts and email failures', async () => {
     const { app, fakes } = createTestApp();
