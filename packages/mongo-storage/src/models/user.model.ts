@@ -1,12 +1,15 @@
-import mongoose, { Connection, Model } from 'mongoose';
+import mongoose, { Connection } from 'mongoose';
 import { USER_MODEL_NAME } from './model-names.js';
+import { resolveCredKitModel } from './model.helper.js';
 
 const userSchema = new mongoose.Schema(
   {
     username: {
       type: String,
       required: true,
-      unique: true
+      minlength: 3,
+      maxlength: 30,
+      match: /^[a-z0-9_.-]{3,30}$/
     },
     email: {
       type: String,
@@ -15,7 +18,8 @@ const userSchema = new mongoose.Schema(
     },
     password: {
       type: String,
-      required: false
+      required: false,
+      select: false
     },
     bio: {
       type: String,
@@ -43,13 +47,23 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null
     },
+    verificationSendCount: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    verificationSendWindowAt: {
+      type: Date,
+      default: null
+    },
     unverifiedExpiresAt: {
       type: Date,
       default: null
     },
     verificationToken: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     verificationTokenExpires: {
       type: Date,
@@ -57,11 +71,13 @@ const userSchema = new mongoose.Schema(
     },
     verificationTokenLookup: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     resetPasswordToken: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     resetPasswordExpires: {
       type: Date,
@@ -69,6 +85,20 @@ const userSchema = new mongoose.Schema(
     },
     resetPasswordTokenLookup: {
       type: String,
+      default: null,
+      select: false
+    },
+    resetPasswordSentAt: {
+      type: Date,
+      default: null
+    },
+    resetPasswordSendCount: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    resetPasswordSendWindowAt: {
+      type: Date,
       default: null
     },
     googleId: {
@@ -103,9 +133,10 @@ const userSchema = new mongoose.Schema(
       default: null
     }
   },
-  { timestamps: true }
+  { timestamps: true, credKitModel: 'user' }
 );
 
+userSchema.index({ username: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
 userSchema.index({ verificationToken: 1, verificationTokenExpires: 1 });
 userSchema.index({ resetPasswordToken: 1, resetPasswordExpires: 1 });
 userSchema.index(
@@ -132,12 +163,35 @@ userSchema.index(
   }
 );
 
-userSchema.pre('save', async function () {
+const validateLocalPassword = function (this: {
+  provider?: string;
+  password?: string | null;
+  getUpdate?: () => unknown;
+}) {
   if (this.provider === 'local' && !this.password) {
     throw new Error('Password is required for local accounts');
+  }
+};
+
+userSchema.pre('save', validateLocalPassword);
+
+// `pre('save')` does not run for findOneAndUpdate/updateOne. Re-check the
+// invariant on update paths that touch the password/provider fields, in
+// addition to `runValidators: true` on the adapter calls.
+userSchema.pre(['findOneAndUpdate', 'updateOne', 'updateMany'], function () {
+  const update = this.getUpdate() as Record<string, unknown> | null | undefined;
+  if (!update) return;
+  const set = (update.$set ?? update) as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(set, 'password')) {
+    const password = set.password;
+    if (typeof password !== 'string' || password.length === 0) {
+      throw new Error('Password is required for local accounts');
+    }
   }
 });
 
 export function getUserModel(connection: Connection, name = USER_MODEL_NAME, collection = 'User') {
-  return (connection.models[name] as Model<any>) ?? connection.model(name, userSchema, collection);
+  return resolveCredKitModel(connection, name, 'user', () =>
+    connection.model(name, userSchema, collection)
+  );
 }

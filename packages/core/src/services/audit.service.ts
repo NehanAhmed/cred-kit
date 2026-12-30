@@ -1,5 +1,6 @@
 import { AuditDatabaseAdapter } from '../types/deps.types.js';
 import { resolveConfig, type CredConfig } from '../config.js';
+import { AuthError } from '../errors/auth-error.js';
 
 const toFiniteInteger = (value: number | undefined, fallback: number): number => {
   return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
@@ -11,7 +12,15 @@ export async function getAuditLogs(
   config: Partial<CredConfig> = {}
 ) {
   const cfg = resolveConfig(config);
-  const page = Math.max(1, toFiniteInteger(input.page, 1));
+  if (
+    input === null ||
+    typeof input !== 'object' ||
+    typeof input.userId !== 'string' ||
+    input.userId.trim() === ''
+  ) {
+    throw new AuthError('INVALID_REQUEST', 'A user id is required', 400);
+  }
+  const page = Math.min(cfg.auditMaxPage, Math.max(1, toFiniteInteger(input.page, 1)));
   const limit = Math.min(
     cfg.auditMaxLimit,
     Math.max(1, toFiniteInteger(input.limit, cfg.auditDefaultLimit))

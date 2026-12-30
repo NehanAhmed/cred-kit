@@ -2,28 +2,53 @@ import crypto from 'crypto';
 import type { CookieOptions, Response, Request } from 'express';
 import type { CredSameSite, ResolvedCredExpressConfig } from '../config.js';
 import { authCookiePath } from './path.helper.js';
+import { readCookie } from './request.helper.js';
 
 /** OAuth state cookie lifetime (matches the shipped API). */
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 export const OAUTH_STATE_COOKIE = 'oauth_state';
+/** httpOnly cookie holding the PKCE code verifier for one OAuth flow. */
+export const OAUTH_CODE_VERIFIER_COOKIE = 'oauth_code_verifier';
 
 const REFRESH_TOKEN_ENC_ALGO = 'aes-256-gcm';
 const REFRESH_TOKEN_IV_BYTES = 12;
+const REFRESH_COOKIE_KEY_SALT = 'cred-kit:refresh-cookie:salt:v1';
+const REFRESH_COOKIE_KEY_INFO = 'cred-kit:refresh-cookie:aes-256-gcm';
 
-const deriveRefreshCookieKey = (config: ResolvedCredExpressConfig): Buffer => {
-  return crypto.createHash('sha256').update(config.jwtSecret, 'utf8').digest();
-};
+const currentCookieSecret = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.cookieEncryptionKey ?? config.jwtSecret;
+
+/**
+ * HKDF-SHA256 with a refresh-cookie-specific context keeps cookie encryption
+ * keys cryptographically separated from the JWT signing key even when the
+ * host relies on the default derived key.
+ */
+const deriveRefreshCookieKey = (secret: string, version: number): Buffer =>
+  Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from(REFRESH_COOKIE_KEY_SALT, 'utf8'),
+      Buffer.from(`${REFRESH_COOKIE_KEY_INFO}:v${version}`, 'utf8'),
+      32
+    )
+  );
+
+/** Pre-versioned format used before key derivation was introduced. */
+const deriveLegacyRefreshCookieKey = (jwtSecret: string): Buffer =>
+  crypto.createHash('sha256').update(jwtSecret, 'utf8').digest();
 
 const encryptRefreshTokenForCookie = (
   rawToken: string,
   config: ResolvedCredExpressConfig
 ): string => {
   const iv = crypto.randomBytes(REFRESH_TOKEN_IV_BYTES);
-  const key = deriveRefreshCookieKey(config);
+  const version = config.cookies.cookieKeyVersion;
+  const key = deriveRefreshCookieKey(currentCookieSecret(config), version);
   const cipher = crypto.createCipheriv(REFRESH_TOKEN_ENC_ALGO, key, iv);
   const ciphertext = Buffer.concat([cipher.update(rawToken, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+  return `v${version}.${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
 };
 
 const decryptRefreshTokenFromCookie = (
@@ -31,13 +56,34 @@ const decryptRefreshTokenFromCookie = (
   config: ResolvedCredExpressConfig
 ): string | null => {
   const parts = encodedValue.split('.');
-  if (parts.length !== 3) return null;
+
+  let key: Buffer;
+  let ivB64: string;
+  let tagB64: string;
+  let ciphertextB64: string;
+
+  if (parts.length === 4 && /^v[1-9]\d*$/.test(parts[0])) {
+    const version = Number(parts.slice(0, 1)[0].slice(1));
+    if (!Number.isSafeInteger(version) || version <= 0) return null;
+    const secret =
+      version === config.cookies.cookieKeyVersion
+        ? currentCookieSecret(config)
+        : config.cookies.cookiePreviousEncryptionKeys[version];
+    if (!secret) return null;
+    key = deriveRefreshCookieKey(secret, version);
+    [, ivB64, tagB64, ciphertextB64] = parts;
+  } else if (parts.length === 3) {
+    // Backwards compatibility for cookies issued before versioned HKDF keys.
+    key = deriveLegacyRefreshCookieKey(config.jwtSecret);
+    [ivB64, tagB64, ciphertextB64] = parts;
+  } else {
+    return null;
+  }
+
   try {
-    const [ivB64, tagB64, ciphertextB64] = parts;
     const iv = Buffer.from(ivB64, 'base64url');
     const tag = Buffer.from(tagB64, 'base64url');
     const ciphertext = Buffer.from(ciphertextB64, 'base64url');
-    const key = deriveRefreshCookieKey(config);
     const decipher = crypto.createDecipheriv(REFRESH_TOKEN_ENC_ALGO, key, iv);
     decipher.setAuthTag(tag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
@@ -47,15 +93,31 @@ const decryptRefreshTokenFromCookie = (
   }
 };
 
+const isHostPrefix = (name: string): boolean => name.startsWith('__Host-');
+
+const cookiePathFor = (name: string, fallbackPath: string): string =>
+  isHostPrefix(name) ? '/' : fallbackPath;
+
 const commonOptions = (
   config: ResolvedCredExpressConfig,
-  sameSite: CredSameSite
+  sameSite: CredSameSite,
+  name?: string
 ): CookieOptions => ({
   httpOnly: true,
   secure: config.cookies.secure,
   sameSite,
-  ...(config.cookies.domain === undefined ? {} : { domain: config.cookies.domain })
+  ...(config.cookies.domain === undefined || (name !== undefined && isHostPrefix(name))
+    ? {}
+    : { domain: config.cookies.domain })
 });
+
+/** OAuth state cookie name; `__Host-` prefixed when secure cookies are enabled. */
+export const oauthStateCookieName = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.secure ? `__Host-${OAUTH_STATE_COOKIE}` : OAUTH_STATE_COOKIE;
+
+/** PKCE verifier cookie name; `__Host-` prefixed when secure cookies are enabled. */
+export const oauthVerifierCookieName = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.secure ? `__Host-${OAUTH_CODE_VERIFIER_COOKIE}` : OAUTH_CODE_VERIFIER_COOKIE;
 
 export interface AuthTokens {
   accessToken: string;
@@ -63,44 +125,45 @@ export interface AuthTokens {
 }
 
 /**
- * Sets the access and refresh cookies. OAuth callbacks pass `'lax'` because the
- * cookies are written during a cross-site redirect.
+ * Sets the access and refresh cookies using the host's configured SameSite
+ * policy. OAuth callbacks use the same policy instead of silently overriding
+ * it.
  */
 export const setAuthCookies = (
   res: Response,
   tokens: AuthTokens,
-  config: ResolvedCredExpressConfig,
-  sameSite: CredSameSite = config.cookies.sameSite
+  config: ResolvedCredExpressConfig
 ): void => {
-  res.cookie(config.cookies.accessTokenName, tokens.accessToken, {
-    ...commonOptions(config, sameSite),
-    path: config.cookies.accessTokenPath,
+  const sameSite = config.cookies.sameSite;
+  const accessName = config.cookies.accessTokenName;
+  const refreshName = config.cookies.refreshTokenName;
+
+  res.cookie(accessName, tokens.accessToken, {
+    ...commonOptions(config, sameSite, accessName),
+    path: cookiePathFor(accessName, config.cookies.accessTokenPath),
     maxAge: config.cookies.accessTokenMaxAgeMs
   });
 
-  res.cookie(
-    config.cookies.refreshTokenName,
-    encryptRefreshTokenForCookie(tokens.refreshToken, config),
-    {
-      ...commonOptions(config, sameSite),
-      path: authCookiePath(config.basePath),
-      maxAge: config.cookies.refreshTokenMaxAgeMs
-    }
-  );
+  res.cookie(refreshName, encryptRefreshTokenForCookie(tokens.refreshToken, config), {
+    ...commonOptions(config, sameSite, refreshName),
+    path: cookiePathFor(refreshName, authCookiePath(config.basePath)),
+    maxAge: config.cookies.refreshTokenMaxAgeMs
+  });
 };
 
 /** Clears both auth cookies using the same paths/domain used when setting them. */
 export const clearAuthCookies = (res: Response, config: ResolvedCredExpressConfig): void => {
-  const options = commonOptions(config, config.cookies.sameSite);
+  const accessName = config.cookies.accessTokenName;
+  const refreshName = config.cookies.refreshTokenName;
 
-  res.clearCookie(config.cookies.accessTokenName, {
-    ...options,
-    path: config.cookies.accessTokenPath
+  res.clearCookie(accessName, {
+    ...commonOptions(config, config.cookies.sameSite, accessName),
+    path: cookiePathFor(accessName, config.cookies.accessTokenPath)
   });
 
-  res.clearCookie(config.cookies.refreshTokenName, {
-    ...options,
-    path: authCookiePath(config.basePath)
+  res.clearCookie(refreshName, {
+    ...commonOptions(config, config.cookies.sameSite, refreshName),
+    path: cookiePathFor(refreshName, authCookiePath(config.basePath))
   });
 };
 
@@ -109,20 +172,49 @@ export const setOAuthStateCookie = (
   state: string,
   config: ResolvedCredExpressConfig
 ): void => {
-  res.cookie(OAUTH_STATE_COOKIE, state, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthStateCookieName(config);
+  res.cookie(name, state, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
     secure: config.cookies.secure,
-    path: authCookiePath(config.basePath),
+    path: cookiePathFor(name, authCookiePath(config.basePath)),
     maxAge: OAUTH_STATE_TTL_MS
   });
 };
 
 export const clearOAuthStateCookie = (res: Response, config: ResolvedCredExpressConfig): void => {
-  res.clearCookie(OAUTH_STATE_COOKIE, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthStateCookieName(config);
+  res.clearCookie(name, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
-    path: authCookiePath(config.basePath)
+    path: cookiePathFor(name, authCookiePath(config.basePath))
+  });
+};
+
+export const setOAuthVerifierCookie = (
+  res: Response,
+  verifier: string,
+  config: ResolvedCredExpressConfig
+): void => {
+  const name = oauthVerifierCookieName(config);
+  res.cookie(name, verifier, {
+    ...commonOptions(config, 'lax', name),
+    httpOnly: true,
+    secure: config.cookies.secure,
+    path: cookiePathFor(name, authCookiePath(config.basePath)),
+    maxAge: OAUTH_STATE_TTL_MS
+  });
+};
+
+export const clearOAuthVerifierCookie = (
+  res: Response,
+  config: ResolvedCredExpressConfig
+): void => {
+  const name = oauthVerifierCookieName(config);
+  res.clearCookie(name, {
+    ...commonOptions(config, 'lax', name),
+    httpOnly: true,
+    path: cookiePathFor(name, authCookiePath(config.basePath))
   });
 };
 
@@ -130,7 +222,7 @@ export const readRefreshTokenCookie = (
   req: Request,
   config: ResolvedCredExpressConfig
 ): string | null => {
-  const encoded = req.cookies?.[config.cookies.refreshTokenName];
-  if (typeof encoded !== 'string' || encoded.length === 0) return null;
+  const encoded = readCookie(req, config.cookies.refreshTokenName);
+  if (encoded === undefined || encoded.length === 0) return null;
   return decryptRefreshTokenFromCookie(encoded, config);
 };

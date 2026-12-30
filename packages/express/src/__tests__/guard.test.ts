@@ -1,5 +1,4 @@
 import { generateAccessToken } from '@cred-kit/core';
-import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
@@ -28,20 +27,23 @@ const signTestToken = (payload: Record<string, unknown>): string => {
   return `${header}.${body}.${signature}`;
 };
 
-const buildGuardApp = (
-  userDatabase: FakeUserDatabase,
-  options: { cookieParser?: boolean; cookieName?: string } = {}
-): Express => {
-  const app = express();
+type GuardOptions = {
+  cookieName?: string;
+  auditDatabase?: ReturnType<typeof makeDeps>['audit'];
+  logger?: { error: (...args: unknown[]) => void };
+};
 
-  if (options.cookieParser) app.use(cookieParser());
+const buildGuardApp = (userDatabase: FakeUserDatabase, options: GuardOptions = {}): Express => {
+  const app = express();
 
   app.get(
     '/protected',
     createAuthGuard({
       jwtSecret: TEST_JWT_SECRET,
       userDatabase,
-      ...(options.cookieName === undefined ? {} : { cookieName: options.cookieName })
+      ...(options.cookieName === undefined ? {} : { cookieName: options.cookieName }),
+      ...(options.auditDatabase === undefined ? {} : { auditDatabase: options.auditDatabase }),
+      ...(options.logger === undefined ? {} : { logger: options.logger })
     }),
     (req, res) => {
       res.json({ user: req.user });
@@ -52,7 +54,7 @@ const buildGuardApp = (
 };
 
 const seededGuardApp = (
-  options: { cookieParser?: boolean; cookieName?: string } = {}
+  options: GuardOptions = {}
 ): { app: Express; userDatabase: FakeUserDatabase } => {
   const deps = makeDeps();
   deps.users.users.push(buildUser({ isVerified: true, tokenVersion: 0 }, USER.id));
@@ -79,13 +81,15 @@ describe('createAuthGuard', () => {
     });
   });
 
-  it('attaches the verified payload when cookie-parser is mounted', async () => {
-    const { app } = seededGuardApp({ cookieParser: true });
+  it('rejects duplicate access-token cookie names', async () => {
+    const { app } = seededGuardApp();
 
-    const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+    const response = await request(app)
+      .get('/protected')
+      .set('Cookie', `token=${accessToken()}; token=${accessToken()}`);
 
-    expect(response.status).toBe(200);
-    expect(response.body.user).toMatchObject({ ...USER, tokenType: 'access' });
+    expect(response.status).toBe(401);
+    expect(response.body.message).toBe('Unauthorized');
   });
 
   it('returns the standard 401 envelope when the cookie is missing', async () => {
@@ -254,5 +258,80 @@ describe('createAuthGuard', () => {
         userDatabase: { findOne: async () => null } as never
       })
     ).toThrow(/capabilities/);
+  });
+
+  it('audits a missing access token as invalid_token', async () => {
+    const deps = makeDeps();
+    const app = buildGuardApp(deps.users, { auditDatabase: deps.audit });
+
+    const response = await request(app).get('/protected');
+
+    expect(response.status).toBe(401);
+    await vi.waitFor(() => {
+      expect(deps.audit.logs).toContainEqual(
+        expect.objectContaining({
+          action: 'invalid_token',
+          status: 'failure',
+          metadata: { reason: 'Missing access token', method: 'GET', path: '/protected' }
+        })
+      );
+    });
+  });
+
+  it('audits a malformed or refresh-type token as invalid_token', async () => {
+    const deps = makeDeps();
+    const app = buildGuardApp(deps.users, { auditDatabase: deps.audit });
+
+    const malformed = await request(app).get('/protected').set('Cookie', 'token=not-a-jwt');
+    expect(malformed.status).toBe(401);
+    const refresh = await request(app)
+      .get('/protected')
+      .set(
+        'Cookie',
+        `token=${signTestToken({
+          ...USER,
+          tokenType: 'refresh',
+          exp: Math.floor(Date.now() / 1000) + 60
+        })}`
+      );
+    expect(refresh.status).toBe(401);
+
+    await vi.waitFor(() => {
+      const failures = deps.audit.logs.filter((log) => log.action === 'invalid_token');
+      expect(failures).toHaveLength(2);
+      expect(failures[0].metadata).toMatchObject({
+        reason: 'Invalid or expired access token',
+        method: 'GET',
+        path: '/protected'
+      });
+      expect(failures[1].metadata).toMatchObject({
+        reason: 'Invalid or expired access token'
+      });
+    });
+  });
+
+  it('audits a revoked session as authorization_failure', async () => {
+    const deps = makeDeps();
+    deps.users.users.push(buildUser({ isVerified: true, tokenVersion: 1 }, USER.id));
+    const app = buildGuardApp(deps.users, { auditDatabase: deps.audit });
+
+    const response = await request(app)
+      .get('/protected')
+      .set('Cookie', `token=${accessToken({ tokenVersion: 0 })}`);
+
+    expect(response.status).toBe(401);
+    await vi.waitFor(() => {
+      expect(deps.audit.logs).toContainEqual(
+        expect.objectContaining({
+          action: 'authorization_failure',
+          status: 'failure',
+          metadata: {
+            reason: 'Session is no longer valid',
+            method: 'GET',
+            path: '/protected'
+          }
+        })
+      );
+    });
   });
 });

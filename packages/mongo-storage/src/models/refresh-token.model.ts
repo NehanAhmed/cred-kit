@@ -1,11 +1,13 @@
-import mongoose, { Connection, Model } from 'mongoose';
+import mongoose, { Connection } from 'mongoose';
 import { REFRESH_TOKEN_MODEL_NAME, USER_MODEL_NAME } from './model-names.js';
+import { resolveCredKitModel } from './model.helper.js';
 
 const refreshTokenSchema = new mongoose.Schema(
   {
     token: {
       type: String,
-      required: true
+      required: true,
+      select: false
     },
     /**
      * Public, non-secret half of the raw refresh token. It lets the adapter
@@ -35,9 +37,18 @@ const refreshTokenSchema = new mongoose.Schema(
     tokenVersion: {
       type: Number,
       default: null
+    },
+    rotatedAt: {
+      type: Date,
+      default: null
+    },
+    successorToken: {
+      type: String,
+      default: null,
+      select: false
     }
   },
-  { timestamps: true }
+  { timestamps: true, credKitModel: 'refreshToken' }
 );
 
 refreshTokenSchema.index({ token: 1 }, { unique: true });
@@ -56,8 +67,7 @@ export function getRefreshModel(
   name = REFRESH_TOKEN_MODEL_NAME,
   collection = 'RefreshToken'
 ) {
-  return (
-    (connection.models[name] as Model<any>) ??
+  return resolveCredKitModel(connection, name, 'refreshToken', () =>
     connection.model(name, refreshTokenSchema, collection)
   );
 }

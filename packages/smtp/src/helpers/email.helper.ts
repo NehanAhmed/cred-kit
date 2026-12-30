@@ -1,8 +1,17 @@
 import {
+  accountDeleted,
+  accountExists,
+  accountLocked,
   emailVerification,
+  newLogin,
   oauthAccountLinked,
+  passwordChanged,
   passwordReset,
-  type EmailAdapter
+  passwordResetCompleted,
+  sessionRevoked,
+  type EmailAdapter,
+  type EmailSendOptions,
+  type NewLoginDetails
 } from '@cred-kit/core';
 
 const PREFIX = '@cred-kit/smtp';
@@ -13,6 +22,37 @@ const DEFAULT_RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 const EMAIL_VERIFICATION_SUBJECT = 'Email Verification';
 const PASSWORD_RESET_SUBJECT = 'Password Reset Link';
 const OAUTH_ACCOUNT_LINKED_SUBJECT = 'OAuth Account Linked';
+const PASSWORD_CHANGED_SUBJECT = 'Password Changed';
+const PASSWORD_RESET_COMPLETED_SUBJECT = 'Password Reset Completed';
+const ACCOUNT_DELETED_SUBJECT = 'Account Deleted';
+const ACCOUNT_EXISTS_SUBJECT = 'Account Already Exists';
+const ACCOUNT_LOCKED_SUBJECT = 'Account Locked';
+const SESSION_REVOKED_SUBJECT = 'Sessions Revoked';
+const NEW_LOGIN_SUBJECT = 'New Login';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const assertSafeEmailUrl = (name: string, url: URL): void => {
+  if (url.protocol === 'https:') {
+    return;
+  }
+
+  if (
+    url.protocol === 'http:' &&
+    process.env.NODE_ENV !== 'production' &&
+    LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+  ) {
+    return;
+  }
+
+  throw new Error(
+    `${PREFIX}: "${name}" must use https${
+      process.env.NODE_ENV === 'production'
+        ? ''
+        : ' (http is allowed only for localhost in non-production)'
+    }, received "${url.protocol}"`
+  );
+};
 
 /** Transport-neutral message handed to an email transport. */
 export type OutboundEmail = {
@@ -20,6 +60,8 @@ export type OutboundEmail = {
   to: string;
   subject: string;
   html: string;
+  /** Optional provider idempotency key for retried/correlated sends. */
+  idempotencyKey?: string;
 };
 
 /** The one operation a transport (SMTP, Resend, ...) must provide. */
@@ -47,12 +89,60 @@ export type emailAdapterOptions = {
 /** Default public path prefix for the auth routes. */
 export const DEFAULT_AUTH_PATH_PREFIX = '/api/auth';
 
+const ADDRESS_PATTERN =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+const assertValidAddress = (value: string): string => {
+  if (!ADDRESS_PATTERN.test(value) || value.length > 254) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain a valid single email address`);
+  }
+  return value;
+};
+
 const parseFromAddress = (value: string): string => {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`${PREFIX}: "EMAIL_FROM" is required`);
   }
 
-  return value.trim();
+  const trimmed = value.trim();
+  if (trimmed.length > 320) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" is too long`);
+  }
+
+  // Reject control characters (including CR/LF) before any parsing so header
+  // injection cannot reach Nodemailer or Resend.
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must not contain control characters`);
+  }
+
+  const openBracket = trimmed.indexOf('<');
+  const closeBracket = trimmed.indexOf('>');
+  if (openBracket !== -1 || closeBracket !== -1) {
+    if (
+      openBracket === -1 ||
+      closeBracket !== trimmed.length - 1 ||
+      closeBracket < openBracket ||
+      trimmed.indexOf('<', openBracket + 1) !== -1
+    ) {
+      throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
+    }
+
+    const displayName = trimmed.slice(0, openBracket).trim();
+    const address = trimmed.slice(openBracket + 1, closeBracket).trim();
+
+    if (displayName !== '' && /[;,]/.test(displayName)) {
+      throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
+    }
+    assertValidAddress(address);
+    return trimmed;
+  }
+
+  if (/[;,]/.test(trimmed)) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
+  }
+
+  assertValidAddress(trimmed);
+  return trimmed;
 };
 
 /**
@@ -71,6 +161,8 @@ const parseBackendUrl = (value: string): string => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`${PREFIX}: "BACKEND_URL" must use http or https, received "${url.protocol}"`);
   }
+
+  assertSafeEmailUrl('BACKEND_URL', url);
 
   if (url.search !== '' || url.hash !== '') {
     throw new Error(`${PREFIX}: "BACKEND_URL" must not contain a query string or fragment`);
@@ -157,6 +249,8 @@ const parseResetUrl = (value: string): string => {
     throw new Error(`${PREFIX}: reset URL must use http or https`);
   }
 
+  assertSafeEmailUrl('reset URL', url);
+
   const token = new URLSearchParams(url.hash.slice(1)).get('token');
   if (!token) {
     throw new Error(`${PREFIX}: reset URL must carry the token in a #token= fragment`);
@@ -190,28 +284,90 @@ export const createEmailAdapter = (
     options.resetTokenTtlMs ?? DEFAULT_RESET_TOKEN_TTL_MS
   );
 
-  const sendMessage = async (to: string, subject: string, html: string): Promise<void> => {
+  const sendMessage = async (
+    to: string,
+    subject: string,
+    html: string,
+    options?: EmailSendOptions
+  ): Promise<void> => {
     try {
-      await send({ from, to, subject, html });
+      await send({
+        from,
+        to,
+        subject,
+        html,
+        ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {})
+      });
     } catch (error) {
-      throw new Error(`${PREFIX}: failed to send "${subject}" to ${to}`, { cause: error });
+      // Never include the recipient address in transport error messages.
+      throw new Error(`${PREFIX}: failed to send "${subject}"`, { cause: error });
     }
   };
 
   return {
-    sendEmailVerification: async (email: string, rawToken: string): Promise<void> => {
+    sendEmailVerification: async (
+      email: string,
+      rawToken: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
       const verificationLink = `${backendUrl}${authPathPrefix}/verify-email/${encodeURIComponent(rawToken)}`;
 
-      await sendMessage(email, EMAIL_VERIFICATION_SUBJECT, emailVerification(verificationLink));
+      await sendMessage(
+        email,
+        EMAIL_VERIFICATION_SUBJECT,
+        emailVerification(verificationLink),
+        options
+      );
     },
-    sendPasswordReset: async (email: string, resetUrl: string): Promise<void> => {
+    sendPasswordReset: async (
+      email: string,
+      resetUrl: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
       const resetLink = parseResetUrl(resetUrl);
       const expiresAt = formatExpiry(new Date(Date.now() + resetTokenTtlMs));
 
-      await sendMessage(email, PASSWORD_RESET_SUBJECT, passwordReset(resetLink, expiresAt));
+      await sendMessage(
+        email,
+        PASSWORD_RESET_SUBJECT,
+        passwordReset(resetLink, expiresAt),
+        options
+      );
     },
     sendOAuthAccountLinked: async (email: string, provider: 'google' | 'github'): Promise<void> => {
       await sendMessage(email, OAUTH_ACCOUNT_LINKED_SUBJECT, oauthAccountLinked(provider));
+    },
+    sendPasswordChanged: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, PASSWORD_CHANGED_SUBJECT, passwordChanged(), options);
+    },
+    sendPasswordResetCompleted: async (
+      email: string,
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, PASSWORD_RESET_COMPLETED_SUBJECT, passwordResetCompleted(), options);
+    },
+    sendAccountDeleted: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, ACCOUNT_DELETED_SUBJECT, accountDeleted(), options);
+    },
+    sendAccountExists: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, ACCOUNT_EXISTS_SUBJECT, accountExists(), options);
+    },
+    sendAccountLocked: async (
+      email: string,
+      details: { lockoutUntil: Date },
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, ACCOUNT_LOCKED_SUBJECT, accountLocked(details), options);
+    },
+    sendSessionRevoked: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, SESSION_REVOKED_SUBJECT, sessionRevoked(), options);
+    },
+    sendNewLogin: async (
+      email: string,
+      details: NewLoginDetails,
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, NEW_LOGIN_SUBJECT, newLogin(details), options);
     }
   };
 };

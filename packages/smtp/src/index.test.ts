@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emailService, resolveProvider, type EmailProvider } from './index.js';
 import { EmailApiError } from './lib/http.js';
 import { bodyOf, createFetchHarness, jsonResponse } from './__tests__/http-fakes.js';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const baseOptions = {
   EMAIL_FROM: 'no-reply@example.com',
@@ -21,6 +25,21 @@ describe('resolveProvider', () => {
 
   it('falls back to SMTP', () => {
     expect(resolveProvider({})).toBe('smtp');
+  });
+
+  it('requires an explicit provider when both SMTP and Resend are configured', () => {
+    expect(() =>
+      resolveProvider({ SMTP_HOST: 'smtp.example.com', RESEND_API_KEY: 're_key' })
+    ).toThrow(/provider.*required/);
+  });
+
+  it('requires an explicit provider in production even with one transport configured', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+
+    expect(() => resolveProvider({ SMTP_HOST: 'smtp.example.com' })).toThrow(/production/);
+    expect(() => resolveProvider({ RESEND_API_KEY: 're_key' })).toThrow(/production/);
+    expect(resolveProvider({ provider: 'smtp', SMTP_HOST: 'smtp.example.com' })).toBe('smtp');
+    expect(resolveProvider({ provider: 'resend' })).toBe('resend');
   });
 
   it('rejects an unknown provider', () => {
@@ -137,6 +156,45 @@ describe('emailService', () => {
         sleep: harness.sleep
       })
     ).rejects.toBeInstanceOf(EmailApiError);
+  });
+
+  it('reports the selected provider to an injected logger', async () => {
+    const info = vi.fn();
+    const service = await emailService({
+      ...baseOptions,
+      SMTP_HOST: 'smtp.example.com',
+      logger: { info }
+    });
+
+    expect(info).toHaveBeenCalledWith('@cred-kit/smtp: selected email provider "smtp"');
+    service.close();
+  });
+
+  it('opens the provider circuit after repeated send failures', async () => {
+    const harness = createFetchHarness([
+      jsonResponse({ message: 'provider down' }, { status: 500 })
+    ]);
+    const service = await emailService({
+      ...baseOptions,
+      RESEND_API_KEY: 're_key',
+      retry: { maxAttempts: 1 },
+      circuitBreaker: { failureThreshold: 1, cooldownMs: 60_000 },
+      fetchImpl: harness.fetchImpl,
+      sleep: harness.sleep
+    });
+
+    await expect(
+      service.EMAIL.sendEmailVerification('user@example.com', 'raw-token')
+    ).rejects.toThrow(/failed to send/);
+
+    const error = await service.EMAIL.sendEmailVerification('user@example.com', 'raw-token').catch(
+      (caught: unknown) => caught
+    );
+
+    expect((error as Error).message).toContain('failed to send');
+    expect(((error as Error).cause as Error).message).toContain('temporarily paused');
+    expect(harness.calls).toHaveLength(1);
+    service.close();
   });
 
   it('propagates provider failures from the adapter with the cause preserved', async () => {

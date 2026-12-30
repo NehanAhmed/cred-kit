@@ -141,4 +141,49 @@ describe('getAuditLogs', () => {
     expect(result.pagination).toEqual({ page: 1, limit: 20, total: 25, totalPages: 2 });
     expect(result.logs).toHaveLength(20);
   });
+
+  it('clamps huge and negative page and limit values', async () => {
+    const deps = makeDeps();
+    await seedLogs(deps, 'user-1', 3);
+
+    const huge = await getAuditLogs(
+      { userId: 'user-1', page: 1_000_000, limit: 1_000_000 },
+      { auditDatabase: deps.audit }
+    );
+    expect(huge.pagination).toEqual({
+      page: 100,
+      limit: 100,
+      total: 3,
+      totalPages: 1
+    });
+    expect(huge.logs).toEqual([]);
+
+    const negative = await getAuditLogs(
+      { userId: 'user-1', page: -10, limit: -5 },
+      { auditDatabase: deps.audit }
+    );
+    expect(negative.pagination).toEqual({ page: 1, limit: 1, total: 3, totalPages: 3 });
+    expect(negative.logs).toHaveLength(1);
+  });
+
+  it('honors custom pagination bounds from core config', async () => {
+    const deps = makeDeps();
+    await seedLogs(deps, 'user-1', 12);
+
+    const result = await getAuditLogs(
+      { userId: 'user-1', page: 50, limit: 50 },
+      { auditDatabase: deps.audit },
+      { auditMaxLimit: 5, auditMaxPage: 2, auditDefaultLimit: 3 }
+    );
+
+    expect(result.pagination).toEqual({ page: 2, limit: 5, total: 12, totalPages: 3 });
+    expect(result.logs).toHaveLength(5);
+
+    const defaults = await getAuditLogs(
+      { userId: 'user-1' },
+      { auditDatabase: deps.audit },
+      { auditMaxLimit: 5, auditMaxPage: 2, auditDefaultLimit: 3 }
+    );
+    expect(defaults.pagination).toEqual({ page: 1, limit: 3, total: 12, totalPages: 4 });
+  });
 });

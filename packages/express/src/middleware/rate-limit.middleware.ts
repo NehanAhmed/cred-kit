@@ -1,23 +1,61 @@
-import rateLimit, { type RateLimitRequestHandler } from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator, type RateLimitRequestHandler } from 'express-rate-limit';
 import type { CredRateLimitRule, CredRateLimits, ResolvedCredHealthConfig } from '../config.js';
 import type { CredRateLimitStoreFactory } from '../config.js';
+import { recordSecurityAudit, type SecurityAuditDeps } from '../helpers/security-audit.helper.js';
 
 export type CredRateLimiters = {
   [K in keyof CredRateLimits]: RateLimitRequestHandler;
 };
 
-const createLimiter = (
+/**
+ * Builds a single rate limiter suitable for a host-owned route. Supply a unique
+ * `keyPrefix` when sharing a store backend so counters cannot collide.
+ */
+export const createRateLimiter = (
   rule: CredRateLimitRule,
-  storeFactory?: CredRateLimitStoreFactory,
-  keyPrefix?: string
-): RateLimitRequestHandler =>
-  rateLimit({
+  options: {
+    keyPrefix?: string;
+    storeFactory?: CredRateLimitStoreFactory;
+    auditDeps?: SecurityAuditDeps;
+  } = {}
+): RateLimitRequestHandler => {
+  const keyPrefix = options.keyPrefix ?? rule.message;
+
+  return rateLimit({
     windowMs: rule.windowMs,
     limit: rule.max,
     message: rule.message,
     standardHeaders: true,
     legacyHeaders: false,
-    ...(storeFactory === undefined ? {} : { store: storeFactory(keyPrefix ?? rule.message) })
+    keyGenerator: (req) => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? 'unknown'),
+    ...(options.storeFactory === undefined ? {} : { store: options.storeFactory(keyPrefix) }),
+    ...(options.auditDeps === undefined
+      ? {}
+      : {
+          handler: (req, res, _next, rateLimitOptions) => {
+            recordSecurityAudit(req, options.auditDeps!, 'rate_limit_blocked', {
+              reason: rule.message,
+              method: req.method,
+              path: req.path
+            });
+            // The shipped API returns a plain-text 429 body, not the JSON
+            // envelope, so preserve that contract while still auditing.
+            res.status(rateLimitOptions.statusCode).send(rateLimitOptions.message);
+          }
+        })
+  });
+};
+
+const createLimiter = (
+  rule: CredRateLimitRule,
+  storeFactory?: CredRateLimitStoreFactory,
+  keyPrefix?: string,
+  auditDeps?: SecurityAuditDeps
+): RateLimitRequestHandler =>
+  createRateLimiter(rule, {
+    ...(keyPrefix === undefined ? {} : { keyPrefix }),
+    ...(storeFactory === undefined ? {} : { storeFactory }),
+    ...(auditDeps === undefined ? {} : { auditDeps })
   });
 
 /**
@@ -33,24 +71,31 @@ const createLimiter = (
  */
 export const createRateLimiters = (
   rules: CredRateLimits,
-  storeFactory?: CredRateLimitStoreFactory
+  storeFactory?: CredRateLimitStoreFactory,
+  auditDeps?: SecurityAuditDeps
 ): CredRateLimiters => ({
-  auth: createLimiter(rules.auth, storeFactory, 'auth'),
-  login: createLimiter(rules.login, storeFactory, 'login'),
-  register: createLimiter(rules.register, storeFactory, 'register'),
-  forgotPassword: createLimiter(rules.forgotPassword, storeFactory, 'forgot-password'),
-  refresh: createLimiter(rules.refresh, storeFactory, 'refresh'),
-  verifyEmail: createLimiter(rules.verifyEmail, storeFactory, 'verify-email'),
-  resendVerification: createLimiter(rules.resendVerification, storeFactory, 'resend-verification'),
-  resetPassword: createLimiter(rules.resetPassword, storeFactory, 'reset-password'),
-  logout: createLimiter(rules.logout, storeFactory, 'logout'),
-  oauth: createLimiter(rules.oauth, storeFactory, 'oauth'),
-  profile: createLimiter(rules.profile, storeFactory, 'profile'),
-  profileUpdate: createLimiter(rules.profileUpdate, storeFactory, 'profile-update')
+  auth: createLimiter(rules.auth, storeFactory, 'auth', auditDeps),
+  login: createLimiter(rules.login, storeFactory, 'login', auditDeps),
+  register: createLimiter(rules.register, storeFactory, 'register', auditDeps),
+  forgotPassword: createLimiter(rules.forgotPassword, storeFactory, 'forgot-password', auditDeps),
+  refresh: createLimiter(rules.refresh, storeFactory, 'refresh', auditDeps),
+  verifyEmail: createLimiter(rules.verifyEmail, storeFactory, 'verify-email', auditDeps),
+  resendVerification: createLimiter(
+    rules.resendVerification,
+    storeFactory,
+    'resend-verification',
+    auditDeps
+  ),
+  resetPassword: createLimiter(rules.resetPassword, storeFactory, 'reset-password', auditDeps),
+  logout: createLimiter(rules.logout, storeFactory, 'logout', auditDeps),
+  oauth: createLimiter(rules.oauth, storeFactory, 'oauth', auditDeps),
+  profile: createLimiter(rules.profile, storeFactory, 'profile', auditDeps),
+  profileUpdate: createLimiter(rules.profileUpdate, storeFactory, 'profile-update', auditDeps)
 });
 
 /** Creates the dedicated health-check limiter. Defaults are 60 seconds / 30 requests. */
 export const createHealthLimiter = (
   health: ResolvedCredHealthConfig,
-  storeFactory?: CredRateLimitStoreFactory
-): RateLimitRequestHandler => createLimiter(health.rateLimit, storeFactory, 'health');
+  storeFactory?: CredRateLimitStoreFactory,
+  auditDeps?: SecurityAuditDeps
+): RateLimitRequestHandler => createLimiter(health.rateLimit, storeFactory, 'health', auditDeps);

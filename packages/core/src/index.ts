@@ -12,5 +12,8 @@ export * from './config.js';
 export * from './helpers/auth.helper.js';
 export * from './helpers/audit.helper.js';
 export * from './helpers/adapter.helper.js';
+export * from './helpers/log.helper.js';
+export * from './helpers/user.helper.js';
 export * from './templates/email.templates.js';
 export * from './validators/auth.validators.js';
+export * from './adapters/memory.js';

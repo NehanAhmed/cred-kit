@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Transporter } from 'nodemailer';
 import { getTransporter, smtpSend, type smtpOptions } from './transporter.js';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const baseOptions: smtpOptions = {
   SMTP_HOST: 'smtp.example.com'
@@ -24,9 +28,9 @@ describe('getTransporter', () => {
     expect(internals.options.pool).toBe(true);
     expect(internals.options.maxConnections).toBe(5);
     expect(internals.options.maxMessages).toBe(100);
-    expect(internals.options.connectionTimeout).toBe(10_000);
-    expect(internals.options.greetingTimeout).toBe(10_000);
-    expect(internals.options.socketTimeout).toBe(30_000);
+    expect(internals.options.connectionTimeout).toBe(5_000);
+    expect(internals.options.greetingTimeout).toBe(5_000);
+    expect(internals.options.socketTimeout).toBe(15_000);
     expect(internals.options.auth).toBeUndefined();
   });
 
@@ -68,7 +72,33 @@ describe('getTransporter', () => {
 
     expect(internals.options.connectionTimeout).toBe(2_000);
     expect(internals.options.socketTimeout).toBe(5_000);
-    expect(internals.options.greetingTimeout).toBe(10_000);
+    expect(internals.options.greetingTimeout).toBe(5_000);
+  });
+
+  it('refuses to disable TLS when SMTP credentials are configured', () => {
+    expect(() =>
+      getTransporter({
+        ...baseOptions,
+        requireTLS: false,
+        SMTP_USER: 'user',
+        SMTP_PASS: 'secret'
+      })
+    ).toThrow(/requireTLS.*credentials/);
+  });
+
+  it('refuses to disable TLS for non-loopback hosts in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+
+    expect(() => getTransporter({ ...baseOptions, requireTLS: false })).toThrow(
+      /requireTLS.*production/
+    );
+    expect(() => getTransporter({ SMTP_HOST: 'localhost', requireTLS: false })).not.toThrow();
+    expect(() => getTransporter({ SMTP_HOST: '127.0.0.1', requireTLS: false })).not.toThrow();
+  });
+
+  it('allows plaintext local test transports outside production', () => {
+    expect(() => getTransporter({ SMTP_HOST: 'localhost', requireTLS: false })).not.toThrow();
+    expect(() => getTransporter({ ...baseOptions, requireTLS: false })).not.toThrow();
   });
 
   it.each([

@@ -48,6 +48,7 @@ describe('createAuditAdapter', () => {
       ip: null,
       userAgent: null,
       provider: null,
+      requestId: null,
       metadata: null,
       createdAt: now,
       updatedAt: now,
@@ -104,7 +105,7 @@ describe('createAuditAdapter', () => {
 
       await adapter.create(auditInput({ metadata }));
 
-      const [stored] = await adapter.find({}, { skip: 0, limit: 10 });
+      const [stored] = await adapter.find({}, { skip: 0, limit: 10, allowEmptyFilter: true });
 
       expect(stored.metadata).toEqual(metadata);
     });
@@ -130,8 +131,37 @@ describe('createAuditAdapter', () => {
 
   describe('find', () => {
     it('returns an empty array when no log matches', async () => {
-      await expect(adapter.find({}, { skip: 0, limit: 10 })).resolves.toEqual([]);
+      await expect(
+        adapter.find({}, { skip: 0, limit: 10, allowEmptyFilter: true })
+      ).resolves.toEqual([]);
       await expect(adapter.find({ user: userOne }, { skip: 0, limit: 10 })).resolves.toEqual([]);
+    });
+
+    it('fails closed on empty filters unless allowEmptyFilter is set', async () => {
+      await insertLog();
+
+      await expect(adapter.find({}, { skip: 0, limit: 10 })).rejects.toThrow(/non-empty filter/);
+      await expect(adapter.find({ user: undefined }, { skip: 0, limit: 10 })).rejects.toThrow(
+        /non-empty filter/
+      );
+      await expect(
+        adapter.find({}, { skip: 0, limit: 10, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1);
+    });
+
+    it('rejects unsupported filter fields and unsafe values', async () => {
+      await expect(
+        adapter.find({ action: 'login' } as never, { skip: 0, limit: 10 })
+      ).rejects.toThrow(/unsupported audit filter field/);
+      await expect(
+        adapter.find({ $where: 'true' } as never, { skip: 0, limit: 10 })
+      ).rejects.toThrow(/unsafe filter field/);
+      await expect(
+        adapter.find({ user: { $ne: null } } as never, { skip: 0, limit: 10 })
+      ).rejects.toThrow(/operator objects are not allowed/);
+      await expect(adapter.find({ user: 42 } as never, { skip: 0, limit: 10 })).rejects.toThrow(
+        /must be a string or null/
+      );
     });
 
     it('returns logs newest first', async () => {
@@ -140,7 +170,7 @@ describe('createAuditAdapter', () => {
       await insertLog({ createdAt: new Date(now - 1_000), action: 'login' });
       await insertLog({ createdAt: new Date(now), action: 'logout' });
 
-      const logs = await adapter.find({}, { skip: 0, limit: 10 });
+      const logs = await adapter.find({}, { skip: 0, limit: 10, allowEmptyFilter: true });
 
       expect(logs.map((log) => log.action)).toEqual(['logout', 'login', 'register']);
     });
@@ -158,7 +188,7 @@ describe('createAuditAdapter', () => {
         createdAt
       });
 
-      const logs = await adapter.find({}, { skip: 0, limit: 10 });
+      const logs = await adapter.find({}, { skip: 0, limit: 10, allowEmptyFilter: true });
 
       expect(logs.map((log) => log.action)).toEqual(['logout', 'login']);
     });
@@ -185,13 +215,13 @@ describe('createAuditAdapter', () => {
       expect(logs[0]).toMatchObject({ user: null, action: 'register' });
     });
 
-    it('returns every log when the user filter is undefined', async () => {
+    it('returns every log when the empty filter is explicitly allowed', async () => {
       await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
       await insertLog({ user: new mongoose.Types.ObjectId(userTwo) });
 
-      await expect(adapter.find({ user: undefined }, { skip: 0, limit: 10 })).resolves.toHaveLength(
-        2
-      );
+      await expect(
+        adapter.find({ user: undefined }, { skip: 0, limit: 10, allowEmptyFilter: true })
+      ).resolves.toHaveLength(2);
     });
 
     it('paginates with skip and limit', async () => {
@@ -203,8 +233,8 @@ describe('createAuditAdapter', () => {
         });
       }
 
-      const firstPage = await adapter.find({}, { skip: 0, limit: 2 });
-      const secondPage = await adapter.find({}, { skip: 2, limit: 2 });
+      const firstPage = await adapter.find({}, { skip: 0, limit: 2, allowEmptyFilter: true });
+      const secondPage = await adapter.find({}, { skip: 2, limit: 2, allowEmptyFilter: true });
 
       expect(firstPage).toHaveLength(2);
       expect(secondPage).toHaveLength(2);
@@ -216,14 +246,18 @@ describe('createAuditAdapter', () => {
       await insertLog();
       await insertLog();
 
-      await expect(adapter.find({}, { skip: 0, limit: 0 })).resolves.toHaveLength(1);
+      await expect(
+        adapter.find({}, { skip: 0, limit: 0, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1);
     });
 
     it('clamps negative limits to one document', async () => {
       await insertLog();
       await insertLog();
 
-      await expect(adapter.find({}, { skip: 0, limit: -5 })).resolves.toHaveLength(1);
+      await expect(
+        adapter.find({}, { skip: 0, limit: -5, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1);
     });
 
     it('falls back to the default page size for non-finite limits', async () => {
@@ -235,15 +269,18 @@ describe('createAuditAdapter', () => {
           ip: null,
           userAgent: null,
           provider: null,
+          requestId: null,
           metadata: null,
           createdAt: new Date(Date.now() + index),
           updatedAt: new Date()
         }))
       );
 
-      await expect(adapter.find({}, { skip: 0, limit: Number.NaN })).resolves.toHaveLength(20);
       await expect(
-        adapter.find({}, { skip: 0, limit: Number.POSITIVE_INFINITY })
+        adapter.find({}, { skip: 0, limit: Number.NaN, allowEmptyFilter: true })
+      ).resolves.toHaveLength(20);
+      await expect(
+        adapter.find({}, { skip: 0, limit: Number.POSITIVE_INFINITY, allowEmptyFilter: true })
       ).resolves.toHaveLength(20);
     });
 
@@ -256,13 +293,16 @@ describe('createAuditAdapter', () => {
           ip: null,
           userAgent: null,
           provider: null,
+          requestId: null,
           metadata: null,
           createdAt: new Date(Date.now() + index),
           updatedAt: new Date()
         }))
       );
 
-      await expect(adapter.find({}, { skip: 0, limit: 5000 })).resolves.toHaveLength(1000);
+      await expect(
+        adapter.find({}, { skip: 0, limit: 5000, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1000);
     });
 
     it('truncates fractional limits', async () => {
@@ -270,14 +310,20 @@ describe('createAuditAdapter', () => {
       await insertLog();
       await insertLog();
 
-      await expect(adapter.find({}, { skip: 0, limit: 2.9 })).resolves.toHaveLength(2);
+      await expect(
+        adapter.find({}, { skip: 0, limit: 2.9, allowEmptyFilter: true })
+      ).resolves.toHaveLength(2);
     });
 
     it('treats negative or non-finite skips as zero', async () => {
       await insertLog({ action: 'register' });
 
-      await expect(adapter.find({}, { skip: -10, limit: 10 })).resolves.toHaveLength(1);
-      await expect(adapter.find({}, { skip: Number.NaN, limit: 10 })).resolves.toHaveLength(1);
+      await expect(
+        adapter.find({}, { skip: -10, limit: 10, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1);
+      await expect(
+        adapter.find({}, { skip: Number.NaN, limit: 10, allowEmptyFilter: true })
+      ).resolves.toHaveLength(1);
     });
 
     it('truncates a fractional skip', async () => {
@@ -285,7 +331,7 @@ describe('createAuditAdapter', () => {
       await insertLog({ action: 'register', createdAt: new Date(now - 1_000) });
       await insertLog({ action: 'login', createdAt: new Date(now) });
 
-      const logs = await adapter.find({}, { skip: 1.9, limit: 10 });
+      const logs = await adapter.find({}, { skip: 1.9, limit: 10, allowEmptyFilter: true });
 
       expect(logs.map((log) => log.action)).toEqual(['register']);
     });
@@ -293,16 +339,35 @@ describe('createAuditAdapter', () => {
 
   describe('count', () => {
     it('returns zero for an empty collection', async () => {
-      await expect(adapter.count({})).resolves.toBe(0);
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(0);
       await expect(adapter.count({ user: userOne })).resolves.toBe(0);
     });
 
-    it('counts every log when the filter is empty', async () => {
+    it('counts every log when an empty filter is explicitly allowed', async () => {
       await insertLog();
       await insertLog({ action: 'register' });
       await insertLog({ action: 'logout' });
 
-      await expect(adapter.count({})).resolves.toBe(3);
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(3);
+    });
+
+    it('fails closed on empty or all-undefined filters', async () => {
+      await insertLog();
+
+      await expect(adapter.count({})).rejects.toThrow(/non-empty filter/);
+      await expect(adapter.count({ user: undefined })).rejects.toThrow(/non-empty filter/);
+    });
+
+    it('rejects unsupported filter fields and values', async () => {
+      await expect(adapter.count({ action: 'login' } as never)).rejects.toThrow(
+        /unsupported audit filter field/
+      );
+      await expect(adapter.count({ user: { $ne: null } } as never)).rejects.toThrow(
+        /operator objects are not allowed/
+      );
+      await expect(adapter.count({ user: 42 } as never)).rejects.toThrow(
+        /must be a string or null/
+      );
     });
 
     it('counts logs for one user', async () => {
@@ -320,6 +385,49 @@ describe('createAuditAdapter', () => {
       await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
 
       await expect(adapter.count({ user: userTwo })).resolves.toBe(0);
+    });
+  });
+
+  describe('deleteMany', () => {
+    it('rejects empty or all-undefined filters without deleting data', async () => {
+      await insertLog();
+
+      await expect(adapter.deleteMany({})).rejects.toThrow(/non-empty filter/);
+      await expect(adapter.deleteMany({ user: undefined })).rejects.toThrow(/non-empty filter/);
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(1);
+    });
+
+    it('deletes every log only with explicit allowEmptyFilter', async () => {
+      await insertLog();
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+
+      await adapter.deleteMany({}, { allowEmptyFilter: true });
+
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(0);
+    });
+
+    it('deletes only the logs for one user', async () => {
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: new mongoose.Types.ObjectId(userTwo) });
+      await insertLog({ user: null, action: 'register' });
+
+      await adapter.deleteMany({ user: userOne });
+
+      await expect(adapter.count({ user: userOne })).resolves.toBe(0);
+      await expect(adapter.count({ user: userTwo })).resolves.toBe(1);
+      await expect(adapter.count({ user: null })).resolves.toBe(1);
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(2);
+    });
+
+    it('deletes anonymous logs when filtering by null user', async () => {
+      await insertLog({ user: new mongoose.Types.ObjectId(userOne) });
+      await insertLog({ user: null, action: 'register' });
+
+      await adapter.deleteMany({ user: null });
+
+      await expect(adapter.count({ user: null })).resolves.toBe(0);
+      await expect(adapter.count({}, { allowEmptyFilter: true })).resolves.toBe(1);
     });
   });
 });

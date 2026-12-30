@@ -95,7 +95,6 @@ export const createRefreshTokenAdapterConformanceChecks = (
         const created = await adapter.create(input);
         const second = await adapter.create(baseToken());
 
-        assertEqual(created.token, tokenValue, 'create() must return the stored token value');
         assertEqual(created.lookupId, lookupId, 'create() must persist lookupId');
         assertEqual(created.user, input.user, 'create() must preserve the string user reference');
         assertEqual(created.family, input.family, 'create() must return the stored family');
@@ -104,8 +103,10 @@ export const createRefreshTokenAdapterConformanceChecks = (
           created.expiresAt instanceof Date && created.expiresAt.getTime() === expiresAt.getTime(),
           'create() must preserve expiresAt as a Date'
         );
+        const persisted = await adapter.findOne({ lookupId }, { includeSensitive: true });
+        assertEqual(persisted?.token, tokenValue, 'create() must persist the stored token value');
 
-        const foundByLookup = await adapter.findOne({ lookupId });
+        const foundByLookup = await adapter.findOne({ lookupId }, { includeSensitive: true });
         assert(foundByLookup !== null, 'findOne() must find a token by lookupId');
         assertEqual(foundByLookup.token, tokenValue, 'findOne() must return the matching token');
         assertEqual(foundByLookup.family, input.family, 'findOne() must return the stored family');
@@ -159,14 +160,14 @@ export const createRefreshTokenAdapterConformanceChecks = (
           'create() must translate duplicate lookupId values'
         );
 
-        const second = await adapter.create(baseToken({ lookupId: lookupB, token: tokenB }));
+        await adapter.create(baseToken({ lookupId: lookupB, token: tokenB }));
         await assertDuplicateKeyError(
-          () => adapter.findOneAndUpdate({ token: second.token }, { lookupId: lookupA }),
+          () => adapter.findOneAndUpdate({ token: tokenB }, { lookupId: lookupA }),
           'lookupId',
           'findOneAndUpdate() must translate duplicate lookupId values'
         );
         await assertDuplicateKeyError(
-          () => adapter.findOneAndUpdate({ token: second.token }, { token: tokenA }),
+          () => adapter.findOneAndUpdate({ token: tokenB }, { token: tokenA }),
           'token',
           'findOneAndUpdate() must translate duplicate token hashes'
         );
@@ -188,17 +189,21 @@ export const createRefreshTokenAdapterConformanceChecks = (
         const marker = uniqueId();
         const lookupId = `lookup-${marker}`;
         const input = baseToken({ lookupId, token: `token-${marker}` });
-        const created = await adapter.create(input);
+        await adapter.create(input);
 
         const results = await Promise.all(
           Array.from({ length: 8 }, () =>
-            adapter.findOneAndUpdate({ lookupId, consumed: false }, { consumed: true })
+            adapter.findOneAndUpdate(
+              { lookupId, consumed: false },
+              { consumed: true },
+              { includeSensitive: true }
+            )
           )
         );
         const winners = results.filter((result): result is RefreshToken => result !== null);
 
         assertEqual(winners.length, 1, 'exactly one concurrent refresh-token claim may succeed');
-        assertEqual(winners[0].token, created.token, 'the winning claim must return the token');
+        assertEqual(winners[0].token, input.token, 'the winning claim must return the token');
         assertEqual(winners[0].consumed, true, 'the winning claim must return consumed=true');
         assertEqual(
           await adapter.findOneAndUpdate({ lookupId, consumed: false }, { consumed: true }),
@@ -225,45 +230,49 @@ export const createRefreshTokenAdapterConformanceChecks = (
         const familyOne = `family-${marker}-one`;
         const familyTwo = `family-${marker}-two`;
 
-        const first = await adapter.create(baseToken({ family: familyOne, user: userOne }));
-        const second = await adapter.create(baseToken({ family: familyOne, user: userOne }));
-        const third = await adapter.create(baseToken({ family: familyOne, user: userTwo }));
-        const fourth = await adapter.create(baseToken({ family: familyTwo, user: userOne }));
+        const firstInput = baseToken({ family: familyOne, user: userOne });
+        const secondInput = baseToken({ family: familyOne, user: userOne });
+        const thirdInput = baseToken({ family: familyOne, user: userTwo });
+        const fourthInput = baseToken({ family: familyTwo, user: userOne });
+        await adapter.create(firstInput);
+        await adapter.create(secondInput);
+        await adapter.create(thirdInput);
+        await adapter.create(fourthInput);
 
         await adapter.deleteMany({ family: familyOne, user: userOne });
         assertEqual(
-          await adapter.findOne({ token: first.token }),
+          await adapter.findOne({ token: firstInput.token }),
           null,
           'family+user delete must remove matching tokens'
         );
         assertEqual(
-          await adapter.findOne({ token: second.token }),
+          await adapter.findOne({ token: secondInput.token }),
           null,
           'family+user delete must remove all matching tokens'
         );
         assert(
-          (await adapter.findOne({ token: third.token })) !== null,
+          (await adapter.findOne({ token: thirdInput.token })) !== null,
           'family+user delete must keep another user in the same family'
         );
         assert(
-          (await adapter.findOne({ token: fourth.token })) !== null,
+          (await adapter.findOne({ token: fourthInput.token })) !== null,
           'family+user delete must keep another family for the same user'
         );
 
         await adapter.deleteMany({ user: userOne });
         assertEqual(
-          await adapter.findOne({ token: fourth.token }),
+          await adapter.findOne({ token: fourthInput.token }),
           null,
           'user delete must remove every token for that user'
         );
         assert(
-          (await adapter.findOne({ token: third.token })) !== null,
+          (await adapter.findOne({ token: thirdInput.token })) !== null,
           'user delete must keep another user’s tokens'
         );
 
         await adapter.deleteMany({ family: familyOne });
         assertEqual(
-          await adapter.findOne({ token: third.token }),
+          await adapter.findOne({ token: thirdInput.token }),
           null,
           'family delete must remove every token in the family'
         );
@@ -275,11 +284,12 @@ export const createRefreshTokenAdapterConformanceChecks = (
       'deleteMany rejects empty or all-undefined filters without deleting data',
       reset,
       async () => {
-        const sentinel = await adapter.create(baseToken());
+        const sentinelInput = baseToken();
+        await adapter.create(sentinelInput);
 
         await assertRejects(() => adapter.deleteMany({}), 'deleteMany({}) must reject');
         assert(
-          (await adapter.findOne({ token: sentinel.token })) !== null,
+          (await adapter.findOne({ token: sentinelInput.token })) !== null,
           'deleteMany({}) must not delete tokens before rejecting'
         );
 
@@ -288,9 +298,93 @@ export const createRefreshTokenAdapterConformanceChecks = (
           'deleteMany() with only undefined filter values must reject'
         );
         assert(
-          (await adapter.findOne({ token: sentinel.token })) !== null,
+          (await adapter.findOne({ token: sentinelInput.token })) !== null,
           'deleteMany() with only undefined filter values must not delete tokens'
         );
+      }
+    ),
+
+    createCheck(
+      'refreshToken',
+      'deleteMany accepts an empty filter only with explicit allowEmptyFilter',
+      reset,
+      async () => {
+        const input = baseToken();
+        await adapter.create(input);
+
+        await adapter.deleteMany({}, { allowEmptyFilter: true });
+
+        assertEqual(
+          await adapter.findOne({ token: input.token }),
+          null,
+          'deleteMany() with allowEmptyFilter must remove every token'
+        );
+      }
+    ),
+
+    createCheck(
+      'refreshToken',
+      'omits token hashes by default and returns them with includeSensitive',
+      reset,
+      async () => {
+        const id = uniqueId();
+        const tokenValue = `token-${id}`;
+        const lookupId = `lookup-${id}`;
+        const created = await adapter.create(baseToken({ token: tokenValue, lookupId }));
+
+        assert(
+          !('token' in (created as unknown as Record<string, unknown>)),
+          'create() must omit token hashes by default'
+        );
+
+        const found = await adapter.findOne({ lookupId });
+        assert(found !== null, 'findOne() must find a token by lookupId');
+        assert(
+          !('token' in (found as unknown as Record<string, unknown>)),
+          'findOne() must omit token hashes by default'
+        );
+
+        const sensitive = await adapter.findOne({ lookupId }, { includeSensitive: true });
+        assertEqual(
+          sensitive?.token,
+          tokenValue,
+          'includeSensitive must return the stored token hash'
+        );
+      }
+    ),
+
+    createCheck(
+      'refreshToken',
+      'fails closed on empty filters unless allowEmptyFilter is set',
+      reset,
+      async () => {
+        const input = baseToken();
+        const created = await adapter.create(input);
+
+        await assertRejects(() => adapter.findOne({}), 'findOne({}) must reject');
+        await assertRejects(
+          () => adapter.findOneAndUpdate({}, { consumed: true }),
+          'findOneAndUpdate({}) must reject'
+        );
+
+        const found = await adapter.findOne({}, { allowEmptyFilter: true });
+        assertEqual(
+          found?.lookupId,
+          created.lookupId,
+          'findOne() must match when the empty filter is allowed'
+        );
+
+        const updated = await adapter.findOneAndUpdate(
+          {},
+          { consumed: true },
+          { allowEmptyFilter: true }
+        );
+        assertEqual(
+          updated?.lookupId,
+          created.lookupId,
+          'findOneAndUpdate() must allow an opted-in empty filter'
+        );
+        assertEqual(updated?.consumed, true, 'the opted-in update must be persisted');
       }
     )
   ];

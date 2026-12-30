@@ -134,7 +134,7 @@ describe('generateAccessToken + verifyAccessToken round trip', () => {
   it('throws INVALID_TOKEN when signed with a different secret', () => {
     const token = generateAccessToken(
       { id: 'user-1', email: 'user@example.com', username: 'user', tokenVersion: 0 },
-      'another-jwt-secret-0123456789abcdef-0123456789abcdef'
+      '1b7e4c9a2d6f8035a4c1e9b7d2f6058c3e1a9b7d4c2f6e805a3b1d9c7e4f2a6b8'
     );
 
     expectAuthError(() => verifyAccessToken(token, TEST_JWT_SECRET), {

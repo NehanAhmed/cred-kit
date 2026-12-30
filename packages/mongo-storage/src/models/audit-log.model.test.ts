@@ -1,4 +1,4 @@
-import type { Model } from 'mongoose';
+import mongoose, { type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   hasSchemaIndex,
@@ -39,6 +39,37 @@ describe('getAuditModel', () => {
 
   it('reuses the registered model instead of compiling it twice', () => {
     expect(getAuditModel(database.connection)).toBe(AuditLog);
+  });
+
+  it('rejects a host model that collides with a cred-kit model name', () => {
+    database.connection.model('HostCollisionAudit', new mongoose.Schema({ marker: String }));
+
+    expect(() =>
+      getAuditModel(database.connection, 'HostCollisionAudit', 'HostCollisionAudits')
+    ).toThrow(/incompatible schema/);
+  });
+
+  it('accepts a configurable audit retention window', () => {
+    const ShortRetention = getAuditModel(
+      database.connection,
+      'ShortRetentionAudit',
+      'ShortRetentionAudits',
+      24 * 60 * 60 * 1000
+    );
+
+    expect(
+      hasSchemaIndex(ShortRetention, { createdAt: 1 }, { expireAfterSeconds: 24 * 60 * 60 })
+    ).toBe(true);
+  });
+
+  it('persists the request id for correlation', async () => {
+    const log = await AuditLog.create({
+      action: 'login',
+      status: 'success',
+      requestId: 'request-123'
+    });
+
+    expect(log.requestId).toBe('request-123');
   });
 
   it('honours an explicit model name and collection', () => {

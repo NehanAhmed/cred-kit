@@ -2,6 +2,7 @@ import {
   assertJwtSecret,
   assertUserAdapterContract,
   verifyAccessToken,
+  type CredConfig,
   type JWTPayload,
   type UserDatabaseAdapter
 } from '@cred-kit/core';
@@ -9,6 +10,7 @@ import type { RequestHandler } from 'express';
 import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError } from '../helpers/api.helper.js';
 import { readCookie, setAuthenticatedUser } from '../helpers/request.helper.js';
+import { recordSecurityAudit, type SecurityAuditDeps } from '../helpers/security-audit.helper.js';
 
 /**
  * Returns whether the session represented by a verified access-token payload
@@ -19,10 +21,14 @@ export type CredSessionVerifier = (payload: JWTPayload) => Promise<boolean>;
 
 /** Options for {@link createAuthGuard}. */
 export interface CredAuthGuardOptions {
-  /** HS256 signing secret used to verify the access token. Must be at least 32 characters. */
+  /** HS256 signing secret used to verify the access token. Must meet core's strength policy. */
   jwtSecret: string;
-  /** Access-token cookie name. Defaults to `token`. */
+  /** Access-token cookie name. Defaults to `token` (use the configured `cookies.accessTokenName`). */
   cookieName?: string;
+  /** Expected token issuer (`iss`). Defaults to core's default `cred-kit`. */
+  jwtIssuer?: string;
+  /** Expected token audience (`aud`). Defaults to core's default `cred-kit`. */
+  jwtAudience?: string;
   /**
    * User adapter used to check that the account still exists, is verified,
    * and has the same `tokenVersion` as the access token.
@@ -33,6 +39,10 @@ export interface CredAuthGuardOptions {
    * Exactly one of `userDatabase` or `verifySession` is required.
    */
   verifySession?: CredSessionVerifier;
+  /** Optional audit adapter for authentication-boundary events. */
+  auditDatabase?: SecurityAuditDeps['auditDatabase'];
+  /** Optional logger for best-effort audit write failures. */
+  logger?: SecurityAuditDeps['logger'];
 }
 
 const createUserDatabaseVerifier =
@@ -51,20 +61,32 @@ const createUserDatabaseVerifier =
 const createAuthMiddleware = (
   jwtSecret: string,
   accessTokenCookieName: string,
-  verifySession: CredSessionVerifier
+  verifySession: CredSessionVerifier,
+  verifyConfig: Partial<CredConfig>,
+  auditDeps?: SecurityAuditDeps
 ): RequestHandler => {
   return async (req, res, next) => {
     const token = readCookie(req, accessTokenCookieName);
 
     if (!token) {
+      recordSecurityAudit(req, auditDeps, 'invalid_token', {
+        reason: 'Missing access token',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Unauthorized', 401);
       return;
     }
 
     let payload: JWTPayload;
     try {
-      payload = verifyAccessToken(token, jwtSecret);
+      payload = verifyAccessToken(token, jwtSecret, verifyConfig);
     } catch {
+      recordSecurityAudit(req, auditDeps, 'invalid_token', {
+        reason: 'Invalid or expired access token',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Invalid token', 401);
       return;
     }
@@ -78,6 +100,11 @@ const createAuthMiddleware = (
     }
 
     if (!sessionValid) {
+      recordSecurityAudit(req, auditDeps, 'authorization_failure', {
+        reason: 'Session is no longer valid',
+        method: req.method,
+        path: req.path
+      });
       sendError(res, 'Invalid token', 401);
       return;
     }
@@ -91,14 +118,17 @@ const createAuthMiddleware = (
 /** Builds the auth middleware used by the router's protected routes. */
 export const createRequireAuth = (
   config: ResolvedCredExpressConfig,
-  userDatabase: UserDatabaseAdapter
+  userDatabase: UserDatabaseAdapter,
+  auditDeps?: SecurityAuditDeps
 ): RequestHandler => {
   assertUserAdapterContract(userDatabase);
 
   return createAuthMiddleware(
     config.jwtSecret,
     config.cookies.accessTokenName,
-    createUserDatabaseVerifier(userDatabase)
+    createUserDatabaseVerifier(userDatabase),
+    { jwtIssuer: config.core.jwtIssuer, jwtAudience: config.core.jwtAudience },
+    auditDeps
   );
 };
 
@@ -147,5 +177,12 @@ export const createAuthGuard = (options: CredAuthGuardOptions): RequestHandler =
     );
   }
 
-  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession);
+  const verifyConfig: Partial<CredConfig> = {};
+  if (options.jwtIssuer !== undefined) verifyConfig.jwtIssuer = options.jwtIssuer;
+  if (options.jwtAudience !== undefined) verifyConfig.jwtAudience = options.jwtAudience;
+
+  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession, verifyConfig, {
+    auditDatabase: options.auditDatabase,
+    logger: options.logger
+  });
 };

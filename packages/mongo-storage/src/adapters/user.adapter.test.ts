@@ -61,7 +61,6 @@ describe('createUserAdapter', () => {
         id: created.id,
         username: 'alice',
         email: 'alice@example.com',
-        password: 'hashed-password',
         bio: 'hello',
         phoneNumber: '+1-555-0100',
         gender: 'female',
@@ -69,10 +68,41 @@ describe('createUserAdapter', () => {
         isVerified: false,
         loginAttempts: 0
       });
+      expect(found).not.toHaveProperty('password');
+      expect(found).not.toHaveProperty('verificationToken');
       expect(found?.createdAt).toBeInstanceOf(Date);
       expect(found?.updatedAt).toBeInstanceOf(Date);
       expect(found).not.toHaveProperty('_id');
       expect(found).not.toHaveProperty('__v');
+
+      const withSecrets = await adapter.findOne(
+        { email: 'alice@example.com' },
+        { includeSensitive: true }
+      );
+      expect(withSecrets?.password).toBe('hashed-password');
+    });
+
+    it('finds a username case-insensitively through the collation index', async () => {
+      const created = await adapter.create(createInput({ username: 'caseuser' }));
+
+      await expect(adapter.findOne({ username: 'CaseUser' })).resolves.toMatchObject({
+        id: created.id
+      });
+    });
+
+    it('drops fields outside the explicit user allowlist', async () => {
+      const created = await adapter.create({
+        ...createInput(),
+        isAdmin: true
+      } as CreateUserInput);
+
+      expect(created).not.toHaveProperty('isAdmin');
+      const updated = await adapter.update(created.id, {
+        bio: 'safe',
+        isAdmin: true
+      } as Partial<User>);
+      expect(updated).toMatchObject({ bio: 'safe' });
+      expect(updated).not.toHaveProperty('isAdmin');
     });
 
     it('translates the contract id onto _id', async () => {
@@ -122,10 +152,31 @@ describe('createUserAdapter', () => {
     it.each([
       ['an empty filter', {}],
       ['a filter made only of undefined values', { bio: undefined }]
-    ])('matches the first document for %s', async (_label, filter) => {
+    ])('fails closed for %s', async (_label, filter) => {
+      await adapter.create(createInput());
+
+      await expect(adapter.findOne(filter)).rejects.toThrow(/non-empty filter/);
+    });
+
+    it('allows an empty filter only with explicit opt-in', async () => {
       const created = await adapter.create(createInput());
 
-      await expect(adapter.findOne(filter)).resolves.toMatchObject({ id: created.id });
+      await expect(adapter.findOne({}, { allowEmptyFilter: true })).resolves.toMatchObject({
+        id: created.id
+      });
+    });
+
+    it('rejects unsafe filter fields and unsupported operators', async () => {
+      await adapter.create(createInput());
+
+      await expect(adapter.findOne({ $where: 'true' } as never)).rejects.toThrow(/unsafe/);
+      await expect(adapter.findOne({ 'email.address': 'x' } as never)).rejects.toThrow(/unsafe/);
+      await expect(adapter.findOne({ email: { $regex: '.*' } } as never)).rejects.toThrow(
+        /operator objects are not allowed/
+      );
+      await expect(
+        adapter.findOneAndUpdate({ email: { $regex: '.*' } } as never, { bio: 'x' })
+      ).rejects.toThrow(/unsupported filter operator/);
     });
 
     it('maps a legacy document without tokenVersion to version 0', async () => {
@@ -153,7 +204,6 @@ describe('createUserAdapter', () => {
       expect(created).toMatchObject({
         username: 'alice',
         email: 'alice@example.com',
-        password: 'hashed-password',
         provider: 'local',
         isVerified: false,
         gender: null,
@@ -163,9 +213,13 @@ describe('createUserAdapter', () => {
         lastLogin: null,
         lastIp: null
       });
+      expect(created).not.toHaveProperty('password');
       expect(created.id).toBeTypeOf('string');
       expect(created.createdAt).toBeInstanceOf(Date);
       expect(created.updatedAt).toBeInstanceOf(Date);
+
+      const stored = await adapter.findOne({ id: created.id }, { includeSensitive: true });
+      expect(stored?.password).toBe('hashed-password');
     });
 
     it('persists optional profile fields', async () => {
@@ -199,7 +253,16 @@ describe('createUserAdapter', () => {
         })
       );
 
-      const raw = await UserModel.findById(created.id).lean();
+      expect(created).not.toHaveProperty('verificationToken');
+      expect(created).not.toHaveProperty('verificationTokenLookup');
+      expect(created).not.toHaveProperty('resetPasswordToken');
+      expect(created).not.toHaveProperty('resetPasswordTokenLookup');
+
+      const raw = await UserModel.findById(created.id)
+        .select(
+          '+verificationToken +verificationTokenLookup +resetPasswordToken +resetPasswordTokenLookup'
+        )
+        .lean();
 
       expect(raw).toMatchObject({
         verificationToken: 'verification-hash',
@@ -253,6 +316,12 @@ describe('createUserAdapter', () => {
       await expect(adapter.create(createInput({ username: '' }))).rejects.toMatchObject({
         name: 'ValidationError'
       });
+    });
+
+    it('rejects usernames that violate the schema format', async () => {
+      await expect(adapter.create(createInput({ username: 'Bad Name' }))).rejects.toThrow(
+        /username/
+      );
     });
 
     it('lets the local-account password requirement propagate', async () => {
@@ -353,7 +422,10 @@ describe('createUserAdapter', () => {
         verificationTokenLookup: 'updated-lookup'
       } as Partial<User>);
 
-      expect(updated.verificationTokenLookup).toBe('updated-lookup');
+      expect(updated).not.toHaveProperty('verificationTokenLookup');
+      await expect(
+        adapter.findOne({ id: created.id }, { includeSensitive: true })
+      ).resolves.toMatchObject({ verificationTokenLookup: 'updated-lookup' });
     });
 
     it('translates a duplicate username into DuplicateKeyError', async () => {
@@ -398,6 +470,18 @@ describe('createUserAdapter', () => {
       await expect(adapter.update('not-an-object-id', { bio: 'x' })).rejects.toThrow(
         /Cast to ObjectId failed/
       );
+    });
+
+    it('cannot clear a password on update paths', async () => {
+      const created = await adapter.create(createInput());
+
+      const updated = await adapter.findOneAndUpdate(
+        { id: created.id },
+        { password: '' },
+        { includeSensitive: true }
+      );
+
+      expect(updated?.password).toBe('hashed-password');
     });
   });
 
@@ -516,7 +600,12 @@ describe('createUserAdapter', () => {
 
       expect(updated).toMatchObject({
         id: created.id,
-        isVerified: true,
+        isVerified: true
+      });
+      expect(updated).not.toHaveProperty('verificationToken');
+      await expect(
+        adapter.findOne({ id: created.id }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         verificationToken: null,
         verificationTokenExpires: null
       });
@@ -555,7 +644,8 @@ describe('createUserAdapter', () => {
 
       const updated = await adapter.findOneAndUpdate(
         { verificationTokenLookup: 'lookup-1' },
-        { isVerified: true, verificationTokenLookup: null }
+        { isVerified: true, verificationTokenLookup: null },
+        { includeSensitive: true }
       );
 
       expect(updated).toMatchObject({ id: created.id, isVerified: true });
@@ -622,10 +712,22 @@ describe('createUserAdapter', () => {
     it.each([
       ['an empty condition', {} as UserQuery],
       ['a condition made only of undefined values', { id: undefined } as UserQuery]
-    ])('updates the first matching document for %s', async (_label, condition) => {
+    ])('fails closed for %s', async (_label, condition) => {
       const created = await adapter.create(createInput());
 
-      await expect(adapter.findOneAndUpdate(condition, { bio: 'updated' })).resolves.toMatchObject({
+      await expect(adapter.findOneAndUpdate(condition, { bio: 'updated' })).rejects.toThrow(
+        /non-empty filter/
+      );
+      const stored = await adapter.findOne({ id: created.id });
+      expect(stored?.bio).not.toBe('updated');
+    });
+
+    it('allows an empty condition only with explicit opt-in', async () => {
+      const created = await adapter.create(createInput());
+
+      await expect(
+        adapter.findOneAndUpdate({}, { bio: 'updated' }, { allowEmptyFilter: true })
+      ).resolves.toMatchObject({
         id: created.id,
         bio: 'updated'
       });

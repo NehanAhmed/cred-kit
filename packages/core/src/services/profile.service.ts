@@ -1,51 +1,56 @@
 import bcrypt from 'bcryptjs';
 import { AuthError } from '../errors/auth-error.js';
 import { DuplicateKeyError } from '../errors/duplicate-key-error.js';
-import { ProfileUpdateRequest, User, UserWithoutPassword } from '../types/auth.types.js';
+import {
+  PasswordChangeRequest,
+  ProfileUpdateRequest,
+  PublicUser,
+  User
+} from '../types/auth.types.js';
 import {
   AuditDatabaseAdapter,
+  AuditErrorLogger,
+  EmailAdapter,
+  EmailSendOptions,
   RefreshTokenDatabaseAdapter,
+  RequestAuditContext,
   UserDatabaseAdapter
 } from '../types/deps.types.js';
-import { logAuditEvent } from '../helpers/audit.helper.js';
+import { createAuditLogger } from '../helpers/audit.helper.js';
 import { resolveConfig, type CredConfig } from '../config.js';
 import {
   assertRefreshTokenAdapterContract,
   assertUserAdapterContract
 } from '../helpers/adapter.helper.js';
+import { sanitizeErrorForLog, sendBestEffort } from '../helpers/log.helper.js';
+import {
+  isValidUsername,
+  normalizePassword,
+  normalizeUsername,
+  PASSWORD_MAX_LENGTH,
+  toPublicUser,
+  validatePasswordPolicy
+} from '../helpers/user.helper.js';
 
-/**
- * Fields a user may see about themselves. Everything else (password, token
- * hashes, login counters, lockout deadline) is internal state and is stripped
- * from every public return value.
- */
-const PUBLIC_PROFILE_FIELDS = [
-  'id',
-  'username',
-  'email',
-  'bio',
-  'phoneNumber',
-  'gender',
-  'avatar',
-  'provider',
-  'isVerified',
-  'googleId',
-  'githubId',
-  'lastLogin',
-  'lastIp',
-  'createdAt',
-  'updatedAt'
-] as const satisfies ReadonlyArray<keyof UserWithoutPassword>;
+type AuthContext = RequestAuditContext;
 
-const toPublicUser = (user: User): UserWithoutPassword =>
-  Object.fromEntries(
-    PUBLIC_PROFILE_FIELDS.map((field) => [field, user[field]])
-  ) as unknown as UserWithoutPassword;
+const emailOptions = (
+  requestId: string | undefined,
+  operation: string
+): EmailSendOptions | undefined =>
+  requestId ? { idempotencyKey: `${requestId}:${operation}` } : undefined;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export async function getProfile(
   context: { userId: string },
   deps: { userDatabase: UserDatabaseAdapter }
-): Promise<UserWithoutPassword> {
+): Promise<PublicUser> {
+  assertUserAdapterContract(deps.userDatabase);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
   const user = await deps.userDatabase.findOne({ id: context.userId });
   if (!user) {
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
@@ -55,45 +60,50 @@ export async function getProfile(
 }
 
 export async function updatePassword(
-  input: import('../types/auth.types.js').PasswordChangeRequest,
-  context: { userId: string; ip?: string; userAgent?: string },
+  input: PasswordChangeRequest,
+  context: { userId: string } & AuthContext,
   deps: {
     userDatabase: UserDatabaseAdapter;
     refreshTokenDatabase: RefreshTokenDatabaseAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
+    logger?: AuditErrorLogger;
   },
   config: Partial<CredConfig> = {}
-): Promise<UserWithoutPassword> {
+): Promise<PublicUser> {
   const cfg = resolveConfig(config);
-  const user = await deps.userDatabase.findOne({ id: context.userId });
+  const audit = createAuditLogger(context, deps);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const body = isRecord(input) ? input : null;
+  if (!body || typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+    audit({
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'Invalid request body' }
+    });
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const user = await deps.userDatabase.findOne({ id: context.userId }, { includeSensitive: true });
 
   if (!user) {
-    await logAuditEvent(
-      {
-        user: context.userId,
-        action: 'password_change',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'User not found' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      user: context.userId,
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'User not found' }
+    });
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
   }
 
   if (user.provider !== 'local') {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'password_change',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'Social login account', provider: user.provider }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      user: user.id,
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'Social login account', provider: user.provider }
+    });
     throw new AuthError(
       'SOCIAL_LOGIN_ACCOUNT',
       'Cannot change password for social login accounts',
@@ -101,23 +111,35 @@ export async function updatePassword(
     );
   }
 
-  const isPasswordValid = await bcrypt.compare(input.currentPassword, user.password || '');
+  const currentPassword = normalizePassword(body.currentPassword);
+  const newPassword = normalizePassword(body.newPassword);
+  const passwordIssue = validatePasswordPolicy(newPassword);
+  if (passwordIssue) {
+    audit({
+      user: user.id,
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'Password does not meet policy' }
+    });
+    throw new AuthError('INVALID_PASSWORD', passwordIssue, 400);
+  }
+
+  const currentPasswordTooLong =
+    currentPassword.length > PASSWORD_MAX_LENGTH ||
+    Buffer.byteLength(currentPassword, 'utf8') > PASSWORD_MAX_LENGTH;
+  const isPasswordValid =
+    !currentPasswordTooLong && (await bcrypt.compare(currentPassword, user.password || ''));
   if (!isPasswordValid) {
-    await logAuditEvent(
-      {
-        user: user.id,
-        action: 'password_change',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'Incorrect current password' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      user: user.id,
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'Incorrect current password' }
+    });
     throw new AuthError('INVALID_CURRENT_PASSWORD', 'Current password is incorrect', 400);
   }
 
-  const hashedPassword = await bcrypt.hash(input.newPassword, cfg.passwordHashRounds);
+  const hashedPassword = await bcrypt.hash(newPassword, cfg.passwordHashRounds);
   assertUserAdapterContract(deps.userDatabase);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
 
@@ -137,17 +159,12 @@ export async function updatePassword(
   } catch (error: unknown) {
     if (error instanceof DuplicateKeyError) {
       const field = error.field || 'field';
-      await logAuditEvent(
-        {
-          user: context.userId,
-          action: 'profile_update',
-          status: 'failure',
-          ip: context.ip,
-          userAgent: context.userAgent,
-          metadata: { reason: `${field} is already taken` }
-        },
-        { auditDatabase: deps.auditDatabase }
-      );
+      audit({
+        user: context.userId,
+        action: 'password_change',
+        status: 'failure',
+        metadata: { reason: `${field} is already taken` }
+      });
       throw new AuthError('DUPLICATE_KEY', `${field} is already taken`, 400);
     }
     throw error;
@@ -165,45 +182,88 @@ export async function updatePassword(
   // deleting the refresh records is cleanup and must not fail the change.
   await deps.refreshTokenDatabase.deleteMany({ user: user.id }).catch(() => {});
 
-  await logAuditEvent(
-    {
-      user: user.id,
-      action: 'password_change',
-      status: 'success',
-      ip: context.ip,
-      userAgent: context.userAgent
-    },
-    { auditDatabase: deps.auditDatabase }
+  sendBestEffort(
+    deps.email?.sendPasswordChanged?.(
+      user.email,
+      emailOptions(context.requestId, 'password-changed')
+    ),
+    deps.logger,
+    'Password change notification error:',
+    context.requestId
   );
+
+  audit({
+    user: user.id,
+    action: 'password_change',
+    status: 'success'
+  });
 
   return await getProfile(context, deps);
 }
+
 export async function updateProfile(
   input: ProfileUpdateRequest,
-  context: { userId: string; ip?: string; userAgent?: string },
-  deps: { userDatabase: UserDatabaseAdapter; auditDatabase?: AuditDatabaseAdapter }
-): Promise<UserWithoutPassword> {
+  context: { userId: string } & AuthContext,
+  deps: {
+    userDatabase: UserDatabaseAdapter;
+    auditDatabase?: AuditDatabaseAdapter;
+    logger?: AuditErrorLogger;
+  }
+): Promise<PublicUser> {
+  const audit = createAuditLogger(context, deps);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const body = isRecord(input) ? input : null;
+  if (!body) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
   const user = await deps.userDatabase.findOne({ id: context.userId });
   if (!user) {
-    await logAuditEvent(
-      {
-        user: context.userId,
-        action: 'profile_update',
-        status: 'failure',
-        ip: context.ip,
-        userAgent: context.userAgent,
-        metadata: { reason: 'User not found' }
-      },
-      { auditDatabase: deps.auditDatabase }
-    );
+    audit({
+      user: context.userId,
+      action: 'profile_update',
+      status: 'failure',
+      metadata: { reason: 'User not found' }
+    });
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
   }
 
   const updates: Partial<User> = {};
-  if (input.username !== undefined) updates.username = input.username;
-  if (input.bio !== undefined) updates.bio = input.bio;
-  if (input.phoneNumber !== undefined) updates.phoneNumber = input.phoneNumber;
-  if (input.gender !== undefined) updates.gender = input.gender;
+  if (body.username !== undefined) {
+    if (typeof body.username !== 'string') {
+      throw new AuthError('INVALID_USERNAME', 'Username is not allowed', 400);
+    }
+    const username = normalizeUsername(body.username);
+    if (!isValidUsername(username)) {
+      audit({
+        user: user.id,
+        action: 'profile_update',
+        status: 'failure',
+        metadata: { reason: 'Username is invalid or reserved' }
+      });
+      throw new AuthError('INVALID_USERNAME', 'Username is not allowed', 400);
+    }
+    updates.username = username;
+  }
+  if (body.bio !== undefined) {
+    if (typeof body.bio !== 'string' || body.bio.length > 200) {
+      throw new AuthError('INVALID_PROFILE', 'Invalid bio', 400);
+    }
+    updates.bio = body.bio;
+  }
+  if (body.phoneNumber !== undefined) {
+    if (typeof body.phoneNumber !== 'string' || body.phoneNumber.length > 32) {
+      throw new AuthError('INVALID_PROFILE', 'Invalid phone number', 400);
+    }
+    updates.phoneNumber = body.phoneNumber;
+  }
+  if (body.gender !== undefined) {
+    if (body.gender !== 'male' && body.gender !== 'female' && body.gender !== 'other') {
+      throw new AuthError('INVALID_PROFILE', 'Invalid gender', 400);
+    }
+    updates.gender = body.gender;
+  }
 
   let updatedUser: User;
   try {
@@ -211,51 +271,76 @@ export async function updateProfile(
   } catch (error: unknown) {
     if (error instanceof DuplicateKeyError) {
       const field = error.field || 'field';
-      await logAuditEvent(
-        {
-          user: context.userId,
-          action: 'profile_update',
-          status: 'failure',
-          ip: context.ip,
-          userAgent: context.userAgent,
-          metadata: { reason: `${field} is already taken` }
-        },
-        { auditDatabase: deps.auditDatabase }
-      );
+      audit({
+        user: context.userId,
+        action: 'profile_update',
+        status: 'failure',
+        metadata: { reason: `${field} is already taken` }
+      });
       throw new AuthError('DUPLICATE_KEY', `${field} is already taken`, 400);
     }
     throw error;
   }
 
-  await logAuditEvent(
-    {
-      user: user.id,
-      action: 'profile_update',
-      status: 'success',
-      ip: context.ip,
-      userAgent: context.userAgent
-    },
-    { auditDatabase: deps.auditDatabase }
-  );
+  audit({
+    user: user.id,
+    action: 'profile_update',
+    status: 'success'
+  });
 
   return toPublicUser(updatedUser);
 }
 
 export async function deleteAccount(
-  context: { userId: string; ip?: string; userAgent?: string },
+  context: { userId: string; password?: string; confirm?: boolean } & AuthContext,
   deps: {
     userDatabase: UserDatabaseAdapter;
     refreshTokenDatabase: RefreshTokenDatabaseAdapter;
     auditDatabase?: AuditDatabaseAdapter;
+    email?: EmailAdapter;
+    logger?: AuditErrorLogger;
   }
 ): Promise<void> {
-  const user = await deps.userDatabase.findOne({ id: context.userId });
+  const audit = createAuditLogger(context, deps);
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const user = await deps.userDatabase.findOne({ id: context.userId }, { includeSensitive: true });
   if (!user) {
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
   }
 
-  assertUserAdapterContract(deps.userDatabase);
-  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  // Deleting an account is destructive and must require re-authentication:
+  // the current password for local accounts, or an explicit confirmation for
+  // accounts that have no password (social-only).
+  if (user.provider === 'local') {
+    const password =
+      typeof context.password === 'string' ? normalizePassword(context.password) : '';
+    const tooLong =
+      password.length > PASSWORD_MAX_LENGTH ||
+      Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_LENGTH;
+    const valid =
+      !tooLong && password.length > 0 && (await bcrypt.compare(password, user.password || ''));
+    if (!valid) {
+      audit({
+        user: user.id,
+        action: 'account_deletion',
+        status: 'failure',
+        metadata: { reason: 'Incorrect current password' }
+      });
+      throw new AuthError('INVALID_CURRENT_PASSWORD', 'Current password is incorrect', 400);
+    }
+  } else if (context.confirm !== true) {
+    audit({
+      user: user.id,
+      action: 'account_deletion',
+      status: 'failure',
+      metadata: { reason: 'Deletion confirmation required' }
+    });
+    throw new AuthError('CONFIRMATION_REQUIRED', 'Please confirm account deletion', 400);
+  }
 
   // Removing the user first immediately invalidates access and refresh
   // tokens (both guards and refresh load the user). Token cleanup is best
@@ -263,14 +348,35 @@ export async function deleteAccount(
   await deps.userDatabase.delete(user.id);
   await deps.refreshTokenDatabase.deleteMany({ user: user.id }).catch(() => {});
 
-  await logAuditEvent(
-    {
-      user: user.id,
-      action: 'account_deletion',
-      status: 'success',
-      ip: context.ip,
-      userAgent: context.userAgent
-    },
-    { auditDatabase: deps.auditDatabase }
+  // Erase the user's historical audit logs (they contain IP/user-agent and
+  // activity metadata) instead of retaining them until the TTL expires. A
+  // failure here is logged but does not resurrect or fail the deletion.
+  if (deps.auditDatabase) {
+    try {
+      await deps.auditDatabase.deleteMany({ user: user.id });
+    } catch (error) {
+      deps.logger?.error(
+        'Audit log deletion error:',
+        sanitizeErrorForLog(error, { requestId: context.requestId })
+      );
+    }
+  }
+
+  sendBestEffort(
+    deps.email?.sendAccountDeleted?.(
+      user.email,
+      emailOptions(context.requestId, 'account-deleted')
+    ),
+    deps.logger,
+    'Account deletion notification error:',
+    context.requestId
   );
+
+  // Keep one anonymized tombstone event; it deliberately has no user id.
+  audit({
+    user: null,
+    action: 'account_deletion',
+    status: 'success',
+    metadata: { anonymized: true }
+  });
 }

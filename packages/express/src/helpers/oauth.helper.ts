@@ -68,10 +68,18 @@ const readJson = async <T>(
   }
 };
 
+/** Generates a high-entropy PKCE code verifier (RFC 7636). */
+export const generateOAuthCodeVerifier = (): string => crypto.randomBytes(32).toString('base64url');
+
+/** Derives the S256 PKCE code challenge for an authorization request. */
+export const createOAuthCodeChallenge = (verifier: string): string =>
+  crypto.createHash('sha256').update(verifier).digest('base64url');
+
 export const buildGoogleAuthorizationUrl = (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  state: string
+  state: string,
+  codeChallenge: string
 ): string => {
   const url = new URL(GOOGLE_AUTHORIZE_URL);
   url.search = new URLSearchParams({
@@ -80,6 +88,8 @@ export const buildGoogleAuthorizationUrl = (
     response_type: 'code',
     scope: 'openid email profile',
     state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
     access_type: 'online',
     prompt: 'select_account'
   }).toString();
@@ -90,14 +100,17 @@ export const buildGoogleAuthorizationUrl = (
 export const buildGitHubAuthorizationUrl = (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  state: string
+  state: string,
+  codeChallenge: string
 ): string => {
   const url = new URL(GITHUB_AUTHORIZE_URL);
   url.search = new URLSearchParams({
     client_id: credentials.clientId,
     redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'github'),
     scope: 'user:email',
-    state
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256'
   }).toString();
 
   return url.toString();
@@ -106,7 +119,8 @@ export const buildGitHubAuthorizationUrl = (
 const exchangeGoogleCode = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string
+  code: string,
+  codeVerifier: string
 ): Promise<string> => {
   const response = await request('google', GOOGLE_TOKEN_URL, {
     method: 'POST',
@@ -119,7 +133,8 @@ const exchangeGoogleCode = async (
       client_secret: credentials.clientSecret,
       redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'google'),
       grant_type: 'authorization_code',
-      code
+      code,
+      code_verifier: codeVerifier
     }).toString()
   });
 
@@ -140,9 +155,10 @@ const exchangeGoogleCode = async (
 export const fetchGoogleProfile = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string
+  code: string,
+  codeVerifier: string
 ): Promise<OAuthProfile> => {
-  const accessToken = await exchangeGoogleCode(credentials, options, code);
+  const accessToken = await exchangeGoogleCode(credentials, options, code, codeVerifier);
 
   const response = await request('google', GOOGLE_USERINFO_URL, {
     headers: {
@@ -187,7 +203,8 @@ export const fetchGoogleProfile = async (
 const exchangeGitHubCode = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string
+  code: string,
+  codeVerifier: string
 ): Promise<string> => {
   const response = await request('github', GITHUB_TOKEN_URL, {
     method: 'POST',
@@ -199,7 +216,8 @@ const exchangeGitHubCode = async (
       client_id: credentials.clientId,
       client_secret: credentials.clientSecret,
       redirect_uri: oauthCallbackUrl(options.backendUrl, options.basePath, 'github'),
-      code
+      code,
+      code_verifier: codeVerifier
     }).toString()
   });
 
@@ -273,9 +291,10 @@ const fetchGitHubVerifiedEmail = async (accessToken: string): Promise<string | u
 export const fetchGitHubProfile = async (
   credentials: CredOAuthProviderConfig,
   options: { backendUrl: string; basePath: string },
-  code: string
+  code: string,
+  codeVerifier: string
 ): Promise<OAuthProfile> => {
-  const accessToken = await exchangeGitHubCode(credentials, options, code);
+  const accessToken = await exchangeGitHubCode(credentials, options, code, codeVerifier);
 
   const response = await request('github', `${GITHUB_API_URL}/user`, {
     headers: githubHeaders(accessToken)

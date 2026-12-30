@@ -1,5 +1,6 @@
 import type {
   AuditDatabaseAdapter,
+  AuditErrorLogger,
   EmailAdapter,
   JWTPayload,
   RefreshTokenDatabaseAdapter,
@@ -15,13 +16,17 @@ export interface CredCoreDeps {
   userDatabase: UserDatabaseAdapter;
   refreshTokenDatabase: RefreshTokenDatabaseAdapter;
   auditDatabase?: AuditDatabaseAdapter;
-  email: EmailAdapter;
+  /** Email adapter. Optional in email-less deployments. */
+  email?: EmailAdapter;
+  /** Host logger forwarded to core for best-effort audit/notification errors. */
+  logger?: AuditErrorLogger;
 }
 
 /** Request metadata forwarded to core's audit logging. */
 export interface CredRequestContext {
   ip?: string;
   userAgent?: string;
+  requestId?: string;
 }
 
 /**
@@ -32,6 +37,7 @@ export interface CredRequestContext {
 export interface CredLocals {
   credUser?: JWTPayload;
   credCsrfToken?: string;
+  credRequestId?: string;
 }
 
 declare global {
@@ -43,6 +49,8 @@ declare global {
        * by `createAuthGuard`. Undefined on unauthenticated requests.
        */
       user?: JWTPayload;
+      /** Correlation id assigned at the cred-kit router boundary. */
+      credRequestId?: string;
     }
   }
 }

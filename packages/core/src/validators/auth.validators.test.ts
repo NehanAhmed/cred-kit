@@ -12,7 +12,7 @@ import {
 const validRegistration = {
   username: 'testuser',
   email: 'test@example.com',
-  password: 'Password123'
+  password: 'SecurePass1'
 };
 
 describe('registerSchema', () => {
@@ -45,12 +45,6 @@ describe('registerSchema', () => {
     expect(registerSchema.safeParse({ ...validRegistration, password: 'Ab1' }).success).toBe(false);
   });
 
-  it('rejects a long password (> 30)', () => {
-    expect(
-      registerSchema.safeParse({ ...validRegistration, password: '12345678901234567890123456789A' })
-    );
-  });
-
   it('rejects a password without an uppercase letter', () => {
     expect(
       registerSchema.safeParse({ ...validRegistration, password: 'password123' }).success
@@ -61,6 +55,59 @@ describe('registerSchema', () => {
     expect(registerSchema.safeParse({ ...validRegistration, password: 'Passworddd' }).success).toBe(
       false
     );
+  });
+
+  it('accepts passwords between 31 and 72 characters', () => {
+    expect(
+      registerSchema.safeParse({
+        ...validRegistration,
+        password: '12345678901234567890123456789A'
+      }).success
+    ).toBe(true);
+    expect(
+      registerSchema.safeParse({ ...validRegistration, password: `${'a'.repeat(70)}A1` }).success
+    ).toBe(true);
+  });
+
+  it('rejects passwords longer than 72 characters or bytes', () => {
+    expect(
+      registerSchema.safeParse({ ...validRegistration, password: `${'a'.repeat(71)}A1` }).success
+    ).toBe(false);
+    // 21 characters but 75 UTF-8 bytes (3 + 18 * 4).
+    expect(
+      registerSchema.safeParse({ ...validRegistration, password: `Aa1${'😀'.repeat(18)}` }).success
+    ).toBe(false);
+  });
+
+  it('rejects common passwords and punctuation variants', () => {
+    for (const password of ['Password123!', 'P@ssw0rd1', 'p@ssword1', 'Password1234']) {
+      expect(registerSchema.safeParse({ ...validRegistration, password }).success, password).toBe(
+        false
+      );
+    }
+  });
+
+  it('NFKC-normalizes passwords before validating and returning them', () => {
+    const result = registerSchema.safeParse({
+      ...validRegistration,
+      password: 'ＱｕａｒｔｚＬｉｏｎ９'
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.password).toBe('QuartzLion9');
+  });
+
+  it('canonicalizes usernames and rejects reserved names', () => {
+    const result = registerSchema.safeParse({ ...validRegistration, username: ' Alice_01 ' });
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.username).toBe('alice_01');
+
+    for (const username of ['Admin', 'cred-kit', 'root', 'bad name', 'bad@name']) {
+      expect(registerSchema.safeParse({ ...validRegistration, username }).success, username).toBe(
+        false
+      );
+    }
   });
 
   it('rejects an invalid gender', () => {
@@ -97,6 +144,22 @@ describe('loginSchema', () => {
   it('rejects a missing password', () => {
     expect(loginSchema.safeParse({ email: 'test@example.com' }).success).toBe(false);
   });
+
+  it('accepts passwords up to 128 characters and rejects longer ones', () => {
+    expect(
+      loginSchema.safeParse({ email: 'test@example.com', password: 'x'.repeat(128) }).success
+    ).toBe(true);
+    expect(
+      loginSchema.safeParse({ email: 'test@example.com', password: 'x'.repeat(129) }).success
+    ).toBe(false);
+  });
+
+  it('canonicalizes usernames', () => {
+    const result = loginSchema.safeParse({ username: ' TestUser ', password: 'x' });
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.username).toBe('testuser');
+  });
 });
 
 describe('passwordForgotSchema', () => {
@@ -116,13 +179,13 @@ describe('passwordForgotSchema', () => {
 describe('passwordResetSchema', () => {
   it('accepts a reset token and strong password', () => {
     expect(
-      passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'Password123' }).success
+      passwordResetSchema.safeParse({ token: 'lookup.secret', password: 'SecurePass1' }).success
     ).toBe(true);
   });
 
   it('rejects a missing or empty token', () => {
-    expect(passwordResetSchema.safeParse({ password: 'Password123' }).success).toBe(false);
-    expect(passwordResetSchema.safeParse({ token: '', password: 'Password123' }).success).toBe(
+    expect(passwordResetSchema.safeParse({ password: 'SecurePass1' }).success).toBe(false);
+    expect(passwordResetSchema.safeParse({ token: '', password: 'SecurePass1' }).success).toBe(
       false
     );
   });
@@ -197,6 +260,16 @@ describe('profileSchema', () => {
   it('rejects a bio shorter than 3 characters', () => {
     expect(profileSchema.safeParse({ bio: 'ab' }).success).toBe(false);
   });
+
+  it('canonicalizes usernames and rejects reserved or disallowed names', () => {
+    const result = profileSchema.safeParse({ username: ' NewName_1 ' });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.username).toBe('newname_1');
+
+    for (const username of ['Admin', 'support', 'bad name', 'a'.repeat(31)]) {
+      expect(profileSchema.safeParse({ username }).success, username).toBe(false);
+    }
+  });
 });
 
 describe('passwordChangeSchema', () => {
@@ -217,6 +290,27 @@ describe('passwordChangeSchema', () => {
     expect(
       passwordChangeSchema.safeParse({ currentPassword: 'CurrentPass1', newPassword: 'Ab1' })
         .success
+    ).toBe(false);
+  });
+
+  it('bounds currentPassword to 128 characters and rejects common new passwords', () => {
+    expect(
+      passwordChangeSchema.safeParse({
+        currentPassword: 'x'.repeat(128),
+        newPassword: 'NewPassword1'
+      }).success
+    ).toBe(true);
+    expect(
+      passwordChangeSchema.safeParse({
+        currentPassword: 'x'.repeat(129),
+        newPassword: 'NewPassword1'
+      }).success
+    ).toBe(false);
+    expect(
+      passwordChangeSchema.safeParse({
+        currentPassword: 'CurrentPass1',
+        newPassword: 'P@ssw0rd1'
+      }).success
     ).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { sanitizeErrorForLog } from '@cred-kit/core';
 import type { Router } from 'express';
 import { resolveCredConfig, type CredExpressConfig } from './config.js';
 import { createRouter } from './router.js';
@@ -43,6 +44,9 @@ export interface CredExpressRouter extends Router {
 export const credExpress = async (userConfig: CredExpressConfig): Promise<CredExpressRouter> => {
   const config = resolveCredConfig(userConfig);
   const runtime = await createCoreRuntime(config);
+  if (config.health.usesDefaultCheck) {
+    config.health.check = runtime.healthCheck;
+  }
 
   try {
     const router = createRouter(config, runtime.deps) as CredExpressRouter;
@@ -55,7 +59,7 @@ export const credExpress = async (userConfig: CredExpressConfig): Promise<CredEx
     } catch (closeError) {
       config.logger.error(
         '@cred-kit/express: failed to release adapters after router construction failed',
-        closeError
+        sanitizeErrorForLog(closeError)
       );
     }
 
@@ -78,6 +82,20 @@ export { createAuthGuard } from './middleware/auth.middleware.js';
 
 export type { CredAuthGuardOptions, CredSessionVerifier } from './middleware/auth.middleware.js';
 
+export {
+  createCsrfProtection,
+  CSRF_COOKIE_NAME,
+  CSRF_HEADER_NAME
+} from './middleware/csrf.middleware.js';
+
+export {
+  createHealthLimiter,
+  createRateLimiter,
+  createRateLimiters
+} from './middleware/rate-limit.middleware.js';
+
+export type { CredRateLimiters } from './middleware/rate-limit.middleware.js';
+
 export type {
   CredCookieConfig,
   CredDatabaseConfig,
@@ -98,7 +116,8 @@ export type {
   ResolvedCredCookieConfig,
   ResolvedCredDatabase,
   ResolvedCredEmail,
-  ResolvedCredExpressConfig
+  ResolvedCredExpressConfig,
+  ResolvedCredHealthConfig
 } from './config.js';
 
 export type { CredCoreDeps, CredLocals, CredOAuthProvider, CredRequestContext } from './types.js';

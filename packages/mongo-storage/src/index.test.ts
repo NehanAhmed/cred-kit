@@ -58,6 +58,95 @@ describe('mongooseStorage', () => {
       );
     });
 
+    it('rejects an invalid audit retention window', () => {
+      expect(() =>
+        mongooseStorage({ connection: database.connection, auditRetentionMs: 0 })
+      ).toThrow('"auditRetentionMs" must be a positive number');
+      expect(() =>
+        mongooseStorage({ connection: database.connection, auditRetentionMs: Number.NaN })
+      ).toThrow('"auditRetentionMs" must be a positive number');
+    });
+
+    it('rejects insecure TLS options for any connection mode', () => {
+      for (const mongooseOptions of [
+        { tlsAllowInvalidCertificates: true },
+        { tlsAllowInvalidHostnames: true },
+        { tlsInsecure: true },
+        { sslValidate: false }
+      ]) {
+        expect(() => mongooseStorage({ connection: database.connection, mongooseOptions })).toThrow(
+          /insecure TLS options/
+        );
+      }
+    });
+
+    it('rejects remote non-TLS URIs in production', () => {
+      const previous = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      const createSpy = vi.spyOn(mongoose, 'createConnection');
+      try {
+        expect(() => mongooseStorage({ uri: 'mongodb://db.example.com:27017/app' })).toThrow(
+          /must enable TLS/
+        );
+        expect(() => mongooseStorage({ uri: 'http://db.example.com/app' })).toThrow(
+          /mongodb:\/\/ or mongodb\+srv:\/\//
+        );
+        expect(createSpy).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = previous ?? '';
+        if (previous === undefined) delete process.env.NODE_ENV;
+        createSpy.mockRestore();
+      }
+    });
+
+    it('applies fail-fast production defaults that mongooseOptions can override', () => {
+      const previous = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      const createSpy = vi
+        .spyOn(mongoose, 'createConnection')
+        .mockReturnValue(database.connection as never);
+      try {
+        mongooseStorage({
+          uri: 'mongodb+srv://db.example.com/app',
+          mongooseOptions: { maxPoolSize: 25, tls: true }
+        });
+        expect(createSpy).toHaveBeenCalledWith(
+          'mongodb+srv://db.example.com/app',
+          expect.objectContaining({
+            serverSelectionTimeoutMS: 10_000,
+            connectTimeoutMS: 10_000,
+            socketTimeoutMS: 45_000,
+            bufferCommands: false,
+            maxPoolSize: 25,
+            tls: true
+          })
+        );
+      } finally {
+        process.env.NODE_ENV = previous ?? '';
+        if (previous === undefined) delete process.env.NODE_ENV;
+        createSpy.mockRestore();
+      }
+    });
+
+    it('rejects a TLS URI without a scheme or loopback in production', () => {
+      const previous = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      const createSpy = vi
+        .spyOn(mongoose, 'createConnection')
+        .mockReturnValue(database.connection as never);
+      try {
+        expect(() => mongooseStorage({ uri: 'not a uri' })).toThrow(/valid MongoDB/);
+        expect(mongooseStorage({ uri: 'mongodb://127.0.0.1:27017/app' }).ready).toBeTypeOf(
+          'function'
+        );
+        expect(createSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        process.env.NODE_ENV = previous ?? '';
+        if (previous === undefined) delete process.env.NODE_ENV;
+        createSpy.mockRestore();
+      }
+    });
+
     it('returns the complete storage surface', () => {
       const storage = mongooseStorage({ connection: database.connection });
 
@@ -79,6 +168,7 @@ describe('mongooseStorage', () => {
       expect(storage.auditLogs.create).toBeTypeOf('function');
       expect(storage.auditLogs.find).toBeTypeOf('function');
       expect(storage.auditLogs.count).toBeTypeOf('function');
+      expect(storage.auditLogs.deleteMany).toBeTypeOf('function');
 
       expect(storage.ready).toBeTypeOf('function');
       expect(storage.close).toBeTypeOf('function');

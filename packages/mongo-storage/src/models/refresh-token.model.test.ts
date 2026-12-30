@@ -43,6 +43,14 @@ describe('getRefreshModel', () => {
     expect(getRefreshModel(database.connection)).toBe(RefreshToken);
   });
 
+  it('rejects a host model that collides with a cred-kit model name', () => {
+    database.connection.model('HostCollisionRefresh', new mongoose.Schema({ marker: String }));
+
+    expect(() =>
+      getRefreshModel(database.connection, 'HostCollisionRefresh', 'HostCollisionRefreshTokens')
+    ).toThrow(/incompatible schema/);
+  });
+
   it('honours an explicit model name and collection', () => {
     const CustomRefreshToken = getRefreshModel(
       database.connection,
@@ -129,7 +137,7 @@ describe('getRefreshModel', () => {
 
     expect(token.lookupId).toBe('lookup-1');
 
-    const stored = await RefreshToken.findOne({ lookupId: 'lookup-1' }).lean();
+    const stored = await RefreshToken.findOne({ lookupId: 'lookup-1' }).select('+token').lean();
 
     expect(stored).toMatchObject({
       token: 'hashed-token',

@@ -53,7 +53,8 @@ describe('oauthCallback', () => {
       { ip: '127.0.0.1', userAgent: 'test-agent' }
     );
 
-    expect(result.user).toEqual(oauthUser);
+    expect(result.user).toMatchObject(oauthUser);
+    expect('password' in result.user).toBe(false);
     expect(result.refreshToken).toMatch(/^[a-f0-9]{32}\.[a-f0-9]{64}$/);
 
     const decoded = jwt.verify(result.accessToken, TEST_JWT_SECRET) as {
@@ -272,6 +273,63 @@ describe('oauthCallback', () => {
       })
     ]);
   });
+
+  it('sends a new-login notification best-effort with the request idempotency key', async () => {
+    seedGoogleUser();
+    const sendSpy = vi.spyOn(deps.email, 'sendNewLogin');
+
+    const result = await oauthCallback(
+      { user: oauthUser, provider: 'google', profileId },
+      { ...callbackDeps(), email: deps.email },
+      { jwtSecret: TEST_JWT_SECRET },
+      { ip: '127.0.0.1', userAgent: 'test-agent', requestId: 'req-oauth' }
+    );
+
+    expect('password' in result.user).toBe(false);
+    expect(sendSpy).toHaveBeenCalledWith(
+      'oauthuser@example.com',
+      { ip: '127.0.0.1', userAgent: 'test-agent' },
+      { idempotencyKey: 'req-oauth:new-login' }
+    );
+    await vi.waitFor(() => {
+      expect(deps.email.newLogins).toEqual([
+        { to: 'oauthuser@example.com', ip: '127.0.0.1', userAgent: 'test-agent' }
+      ]);
+    });
+  });
+
+  it('keeps oauth login success when the new-login notification fails', async () => {
+    seedGoogleUser();
+    vi.spyOn(deps.email, 'sendNewLogin').mockRejectedValueOnce(
+      new Error('mail down for oauthuser@example.com')
+    );
+    const errors: unknown[][] = [];
+
+    const result = await oauthCallback(
+      { user: oauthUser, provider: 'google', profileId },
+      {
+        ...callbackDeps(),
+        email: deps.email,
+        logger: { error: (...args: unknown[]) => errors.push(args) }
+      },
+      { jwtSecret: TEST_JWT_SECRET },
+      { ip: '127.0.0.1', requestId: 'req-oauth-fail' }
+    );
+
+    expect(result.refreshToken).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(errors).toEqual([
+        [
+          'New login notification error:',
+          expect.objectContaining({
+            name: 'Error',
+            message: 'mail down for [redacted-email]',
+            requestId: 'req-oauth-fail'
+          })
+        ]
+      ]);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -485,9 +543,11 @@ describe('findOrCreateOAuthUser', () => {
     expect(result.githubId).toBe('github-9');
     expect(result.isVerified).toBe(true);
     expect(result.avatar).toBe('https://avatar');
+    expect('password' in result).toBe(false);
     // The placeholder credential must be a bcrypt hash, never plaintext.
-    expect(result.password).toMatch(/^\$2[aby]\$\d{2}\$/);
-    expect(result.password).not.toBe('');
+    const stored = deps.users.users[0];
+    expect(stored.password).toMatch(/^\$2[aby]\$\d{2}\$/);
+    expect(stored.password).not.toBe('');
     expect(deps.audit.logs).toHaveLength(0);
   });
 
@@ -527,6 +587,21 @@ describe('findOrCreateOAuthUser', () => {
     );
 
     expect(result.username).toMatch(/^user_[a-f0-9]{8}$/);
+  });
+
+  it('strips leading and trailing punctuation from the sanitized username', async () => {
+    const result = await findOrCreateOAuthUser(
+      {
+        provider: 'github',
+        profileId: 'github-9',
+        email: 'edge@example.com',
+        displayName: '._-Display Name-_.',
+        isEmailVerified: true
+      },
+      depsWithAudit()
+    );
+
+    expect(result.username).toBe('displayname');
   });
 
   it('maps a uniqueness race to OAUTH_ACCOUNT_EXISTS and audits it', async () => {
@@ -607,11 +682,11 @@ describe('linkOAuthAccount', () => {
     expect(linked).toMatchObject({
       id: userId,
       provider: 'local',
-      googleId: 'google-123',
-      tokenVersion: 1
+      googleId: 'google-123'
     });
     expect(deps.users.users[0].provider).toBe('local');
     expect(deps.users.users[0].googleId).toBe('google-123');
+    expect(deps.users.users[0].tokenVersion).toBe(1);
     expect(deps.tokens.tokens).toHaveLength(0);
     expect(deps.email.oauthLinked).toEqual([{ to: 'local@example.com', provider: 'google' }]);
     expect(deps.audit.logs).toEqual([
@@ -638,7 +713,7 @@ describe('linkOAuthAccount', () => {
     expect(linked.provider).toBe('github');
     expect(linked.githubId).toBe('github-1');
     expect(linked.googleId).toBe('google-123');
-    expect(linked.tokenVersion).toBe(1);
+    expect(user.tokenVersion).toBe(1);
   });
 
   it('is idempotent when the same provider identity is already linked', async () => {
@@ -650,7 +725,8 @@ describe('linkOAuthAccount', () => {
       linkDeps()
     );
 
-    expect(linked.tokenVersion).toBe(0);
+    expect(linked.googleId).toBe('google-123');
+    expect(user.tokenVersion).toBe(0);
     expect(deps.tokens.tokens).toHaveLength(0);
     expect(deps.email.oauthLinked).toHaveLength(0);
     expect(deps.audit.logs).toHaveLength(0);
@@ -726,16 +802,34 @@ describe('linkOAuthAccount', () => {
       .mockRejectedValueOnce(new Error('token store down'));
     const emailSpy = vi
       .spyOn(deps.email, 'sendOAuthAccountLinked')
-      .mockRejectedValueOnce(new Error('SMTP down'));
+      .mockRejectedValueOnce(new Error('SMTP down for local@example.com'));
+    const errors: unknown[][] = [];
 
     try {
       const linked = await linkOAuthAccount(
         { userId, provider: 'google', profileId: 'google-123' },
-        linkDeps()
+        {
+          ...linkDeps(),
+          logger: { error: (...args: unknown[]) => errors.push(args) }
+        },
+        { requestId: 'req-link' }
       );
 
       expect(linked.googleId).toBe('google-123');
-      expect(linked.tokenVersion).toBe(1);
+      expect('password' in linked).toBe(false);
+      expect(deps.users.users[0].tokenVersion).toBe(1);
+      await vi.waitFor(() => {
+        expect(errors).toEqual([
+          [
+            'OAuth link notification error:',
+            expect.objectContaining({
+              name: 'Error',
+              message: 'SMTP down for [redacted-email]',
+              requestId: 'req-link'
+            })
+          ]
+        ]);
+      });
     } finally {
       deleteSpy.mockRestore();
       emailSpy.mockRestore();

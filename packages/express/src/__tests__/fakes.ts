@@ -13,7 +13,7 @@ import {
   type UserDatabaseAdapter
 } from '@cred-kit/core';
 
-export const TEST_JWT_SECRET = 'test-jwt-secret-0123456789abcdef-0123456789abcdef';
+export const TEST_JWT_SECRET = '9f4c2a7b1e6d8c3f5a0b7e2d9c4f1a6b8e3d0c5f7a2b9e4d1c6f8a3b0e5d7c2f';
 
 /** Matches a record against the filter forms core's services use. */
 export const matchesFilter = (record: unknown, filter: unknown): boolean => {
@@ -100,6 +100,23 @@ export const buildUser = (input: Partial<CreateUserInput> = {}, id: string): Use
   };
 };
 
+const isCaseInsensitiveField = (key: string): boolean => key === 'username' || key === 'email';
+
+/** User-aware filter matching: usernames and emails are case-insensitive. */
+const matchesUserFilter = (user: User, filter: Partial<User>): boolean => {
+  for (const [key, value] of Object.entries(filter)) {
+    if (isCaseInsensitiveField(key) && typeof value === 'string') {
+      const candidate = (user as unknown as Record<string, unknown>)[key];
+      if (typeof candidate !== 'string' || candidate.toLowerCase() !== value.toLowerCase()) {
+        return false;
+      }
+      continue;
+    }
+    if (!matchesFilter(user, { [key]: value })) return false;
+  }
+  return true;
+};
+
 export class FakeUserDatabase implements UserDatabaseAdapter {
   readonly capabilities = REQUIRED_ADAPTER_CAPABILITIES;
   readonly users: User[] = [];
@@ -109,7 +126,7 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
 
   async findOne(filter: Partial<User>): Promise<User | null> {
     this.findOneCalls.push(filter);
-    return this.users.find((user) => matchesFilter(user, filter)) ?? null;
+    return this.users.find((user) => matchesUserFilter(user, filter)) ?? null;
   }
 
   async create(input: CreateUserInput): Promise<User> {
@@ -143,8 +160,9 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
     filter2: Partial<User>
   ): Promise<User | null> {
     return (
-      this.users.find((user) => matchesFilter(user, filter1) || matchesFilter(user, filter2)) ??
-      null
+      this.users.find(
+        (user) => matchesUserFilter(user, filter1) || matchesUserFilter(user, filter2)
+      ) ?? null
     );
   }
 
@@ -157,7 +175,7 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
   }
 
   async findOneAndUpdate(condition: Partial<User>, updates: Partial<User>): Promise<User | null> {
-    const user = this.users.find((candidate) => matchesFilter(candidate, condition));
+    const user = this.users.find((candidate) => matchesUserFilter(candidate, condition));
     if (!user) return null;
 
     Object.assign(user, updates, { updatedAt: new Date() });
@@ -167,7 +185,10 @@ export class FakeUserDatabase implements UserDatabaseAdapter {
   private assertUnique(input: Partial<User>, excludeId?: string): void {
     if (
       input.username !== undefined &&
-      this.users.some((user) => user.id !== excludeId && user.username === input.username)
+      this.users.some(
+        (user) =>
+          user.id !== excludeId && user.username.toLowerCase() === input.username!.toLowerCase()
+      )
     ) {
       throw new DuplicateKeyError('username');
     }
@@ -249,6 +270,7 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
       userAgent: null,
       provider: null,
       metadata: null,
+      requestId: null,
       ...audit,
       createdAt: new Date()
     };
@@ -271,28 +293,85 @@ export class FakeAuditDatabase implements AuditDatabaseAdapter {
     return this.logs.filter((log) => (filter.user === undefined ? true : log.user === filter.user))
       .length;
   }
+
+  async deleteMany(filter: AuditLogFilter): Promise<void> {
+    for (let index = this.logs.length - 1; index >= 0; index -= 1) {
+      if (filter.user === undefined || this.logs[index].user === filter.user) {
+        this.logs.splice(index, 1);
+      }
+    }
+  }
 }
 
 export class FakeEmail implements EmailAdapter {
-  readonly verifications: Array<{ to: string; rawToken: string }> = [];
-  readonly passwordResets: Array<{ to: string; rawToken: string; resetUrl: string }> = [];
+  readonly verifications: Array<{
+    to: string;
+    rawToken: string;
+    options?: { idempotencyKey?: string };
+  }> = [];
+  readonly passwordResets: Array<{
+    to: string;
+    rawToken: string;
+    resetUrl: string;
+    options?: { idempotencyKey?: string };
+  }> = [];
   readonly oauthLinked: Array<{ to: string; provider: string }> = [];
+  readonly passwordChanged: Array<{ to: string; options?: { idempotencyKey?: string } }> = [];
+  readonly passwordResetCompleted: Array<{ to: string; options?: { idempotencyKey?: string } }> =
+    [];
+  readonly accountDeleted: Array<{ to: string; options?: { idempotencyKey?: string } }> = [];
+  readonly newLogins: Array<{
+    to: string;
+    details: { ip?: string | null; userAgent?: string | null };
+    options?: { idempotencyKey?: string };
+  }> = [];
   verificationFails = false;
   passwordResetFails = false;
 
-  async sendEmailVerification(to: string, rawToken: string): Promise<void> {
+  async sendEmailVerification(
+    to: string,
+    rawToken: string,
+    options?: { idempotencyKey?: string }
+  ): Promise<void> {
     if (this.verificationFails) throw new Error('SMTP down');
-    this.verifications.push({ to, rawToken });
+    this.verifications.push({ to, rawToken, options });
   }
 
-  async sendPasswordReset(to: string, resetUrl: string): Promise<void> {
+  async sendPasswordReset(
+    to: string,
+    resetUrl: string,
+    options?: { idempotencyKey?: string }
+  ): Promise<void> {
     if (this.passwordResetFails) throw new Error('SMTP down');
     const rawToken = decodeURIComponent(new URL(resetUrl).hash.replace(/^#token=/, ''));
-    this.passwordResets.push({ to, rawToken, resetUrl });
+    this.passwordResets.push({ to, rawToken, resetUrl, options });
   }
 
   async sendOAuthAccountLinked(to: string, provider: string): Promise<void> {
     this.oauthLinked.push({ to, provider });
+  }
+
+  async sendPasswordChanged(to: string, options?: { idempotencyKey?: string }): Promise<void> {
+    this.passwordChanged.push({ to, options });
+  }
+
+  async sendPasswordResetCompleted(
+    to: string,
+    options?: { idempotencyKey?: string }
+  ): Promise<void> {
+    this.passwordResetCompleted.push({ to, options });
+  }
+
+  async sendAccountDeleted(to: string, options?: { idempotencyKey?: string }): Promise<void> {
+    this.accountDeleted.push({ to, options });
+  }
+
+  async sendNewLogin(
+    to: string,
+    details: { ip?: string | null; userAgent?: string | null },
+    options?: { idempotencyKey?: string }
+  ): Promise<void> {
+    this.newLogins.push({ to, details, options });
   }
 }
 

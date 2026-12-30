@@ -67,24 +67,31 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@cred-kit/core": "workspace:*",
+    "@cred-kit/core": "workspace:*"
+  },
+  "optionalDependencies": {
     "@cred-kit/mongo-storage": "workspace:*",
     "@cred-kit/smtp": "workspace:*"
   },
   "peerDependencies": {
-    "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
     "express-rate-limit": "^8.5.2",
     "mongoose": "^9.11.4",
     "nodemailer": "^10.5.0"
   },
+  "peerDependenciesMeta": {
+    "mongoose": {
+      "optional": true
+    },
+    "nodemailer": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@cred-kit/core": "workspace:*",
-    "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
     "@types/supertest": "^7.2.1",
-    "cookie-parser": "^1.4.7",
     "eslint": "^10.15.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.5.2",

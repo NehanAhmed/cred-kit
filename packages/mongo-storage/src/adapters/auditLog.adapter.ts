@@ -1,9 +1,11 @@
 import {
+  type AdapterReadOptions,
   type AuditDatabaseAdapter,
   type AuditLogFilter,
   type AuditLogInterface
 } from '@cred-kit/core';
 import type { Model } from 'mongoose';
+import { assertNonEmptyFilter, toSafeMongoFilter } from '../helpers/database.helper.js';
 
 /**
  * The concrete document type depends on the schema supplied by the host
@@ -14,6 +16,27 @@ type MongooseModel = Model<any>;
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 1000;
+
+const AUDIT_WRITABLE_FIELDS = [
+  'user',
+  'action',
+  'status',
+  'ip',
+  'userAgent',
+  'provider',
+  'requestId',
+  'metadata'
+] as const;
+
+const pickAuditWritableFields = (input: Record<string, unknown>): Record<string, unknown> => {
+  const picked: Record<string, unknown> = {};
+  for (const field of AUDIT_WRITABLE_FIELDS) {
+    if (input[field] !== undefined) {
+      picked[field] = input[field];
+    }
+  }
+  return picked;
+};
 
 const toPlainObject = (value: unknown): Record<string, unknown> => {
   if (value === null || typeof value !== 'object') {
@@ -40,8 +63,29 @@ const toAuditLog = (value: unknown): AuditLogInterface => {
   } as AuditLogInterface;
 };
 
-const buildAuditFilter = (filter: AuditLogFilter): Record<string, unknown> =>
-  filter.user === undefined ? {} : { user: filter.user };
+const buildAuditFilter = (
+  filter: AuditLogFilter,
+  options: AdapterReadOptions | undefined,
+  operation: string
+): Record<string, unknown> => {
+  const clean = toSafeMongoFilter(filter as unknown);
+  for (const field of Object.keys(clean)) {
+    if (field !== 'user') {
+      throw new Error(`mongo-storage: unsupported audit filter field "${field}"`);
+    }
+  }
+
+  if (clean.user === undefined) {
+    assertNonEmptyFilter(clean, options, operation);
+    return {};
+  }
+
+  if (clean.user !== null && typeof clean.user !== 'string') {
+    throw new Error('mongo-storage: audit filter "user" must be a string or null');
+  }
+
+  return { user: clean.user };
+};
 
 const toPageOffset = (value: number): number => {
   if (!Number.isFinite(value)) {
@@ -64,13 +108,14 @@ const toPageSize = (value: number): number => {
 export const createAuditAdapter = (AuditLogModel: MongooseModel): AuditDatabaseAdapter => {
   return {
     create: async (audit) => {
-      const document = new AuditLogModel(audit);
+      const document = new AuditLogModel(pickAuditWritableFields(audit as Record<string, unknown>));
       const saved = await document.save();
       return toAuditLog(saved);
     },
 
     find: async (filter, options) => {
-      const documents = await AuditLogModel.find(buildAuditFilter(filter))
+      const query = buildAuditFilter(filter, options, 'audit.find');
+      const documents = await AuditLogModel.find(query)
         // `_id` is a stable tie-breaker for entries created within the
         // same millisecond, keeping pagination deterministic.
         .sort({ createdAt: -1, _id: -1 })
@@ -82,8 +127,14 @@ export const createAuditAdapter = (AuditLogModel: MongooseModel): AuditDatabaseA
       return documents.map(toAuditLog);
     },
 
-    count: async (filter) => {
-      return AuditLogModel.countDocuments(buildAuditFilter(filter)).exec();
+    count: async (filter, options) => {
+      const query = buildAuditFilter(filter, options, 'audit.count');
+      return AuditLogModel.countDocuments(query).exec();
+    },
+
+    deleteMany: async (filter, options) => {
+      const query = buildAuditFilter(filter, options, 'audit.deleteMany');
+      await AuditLogModel.deleteMany(query).exec();
     }
   };
 };
