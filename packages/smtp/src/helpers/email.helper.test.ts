@@ -214,7 +214,9 @@ describe('createEmailAdapter', () => {
     ['multiple addresses', 'a@example.com, b@example.com', /exactly one/],
     ['multiple angle addresses', 'A <a@example.com>, B <b@example.com>', /exactly one/],
     ['invalid address', 'not-an-email', /valid single email/],
-    ['unmatched bracket', 'Cred <no-reply@example.com', /exactly one/]
+    ['unmatched bracket', 'Cred <no-reply@example.com', /exactly one/],
+    ['nested brackets', 'Cred <<no-reply@example.com>>', /exactly one/],
+    ['trailing text after bracket', 'Cred <no-reply@example.com> extra', /exactly one/]
   ])('rejects an invalid EMAIL_FROM: %s', (_label, from, expected) => {
     const { send } = createCapturingSender();
 

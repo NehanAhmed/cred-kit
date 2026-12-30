@@ -589,6 +589,21 @@ describe('findOrCreateOAuthUser', () => {
     expect(result.username).toMatch(/^user_[a-f0-9]{8}$/);
   });
 
+  it('strips leading and trailing punctuation from the sanitized username', async () => {
+    const result = await findOrCreateOAuthUser(
+      {
+        provider: 'github',
+        profileId: 'github-9',
+        email: 'edge@example.com',
+        displayName: '._-Display Name-_.',
+        isEmailVerified: true
+      },
+      depsWithAudit()
+    );
+
+    expect(result.username).toBe('displayname');
+  });
+
   it('maps a uniqueness race to OAUTH_ACCOUNT_EXISTS and audits it', async () => {
     const createSpy = vi
       .spyOn(deps.users, 'create')

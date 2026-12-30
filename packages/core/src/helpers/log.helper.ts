@@ -3,7 +3,7 @@ import type { AuditErrorLogger } from '../types/deps.types.js';
 const MAX_LOGGED_MESSAGE_LENGTH = 500;
 const MAX_LOGGED_STACK_LENGTH = 2000;
 
-const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const EMAIL_PATTERN = /[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,63}/g;
 const SECRET_PATTERN =
   /((?:password|passwd|token|secret|authorization|bearer|cookie|api[_-]?key)\s*[=:]\s*)\S+/gi;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;

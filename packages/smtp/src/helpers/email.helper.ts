@@ -115,27 +115,30 @@ const parseFromAddress = (value: string): string => {
     throw new Error(`${PREFIX}: "EMAIL_FROM" must not contain control characters`);
   }
 
-  if (/[;,<>]/.test(trimmed.replace(/<[^<>]*>/, ''))) {
-    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
-  }
-
-  const angleMatch = /^(.*?)\s*<([^<>]+)>$/.exec(trimmed);
-  if (angleMatch) {
-    const displayName = angleMatch[1].trim();
-    const address = angleMatch[2].trim();
-
-    if (angleMatch[1].includes('<') || angleMatch[1].includes('>')) {
+  const openBracket = trimmed.indexOf('<');
+  const closeBracket = trimmed.indexOf('>');
+  if (openBracket !== -1 || closeBracket !== -1) {
+    if (
+      openBracket === -1 ||
+      closeBracket !== trimmed.length - 1 ||
+      closeBracket < openBracket ||
+      trimmed.indexOf('<', openBracket + 1) !== -1
+    ) {
       throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
     }
-    if (displayName !== '' && /[\r\n,;<>]/.test(displayName)) {
-      throw new Error(`${PREFIX}: "EMAIL_FROM" display name contains invalid characters`);
+
+    const displayName = trimmed.slice(0, openBracket).trim();
+    const address = trimmed.slice(openBracket + 1, closeBracket).trim();
+
+    if (displayName !== '' && /[;,]/.test(displayName)) {
+      throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
     }
     assertValidAddress(address);
     return trimmed;
   }
 
-  if (trimmed.includes('<') || trimmed.includes('>')) {
-    throw new Error(`${PREFIX}: "EMAIL_FROM" contains malformed address brackets`);
+  if (/[;,]/.test(trimmed)) {
+    throw new Error(`${PREFIX}: "EMAIL_FROM" must contain exactly one address`);
   }
 
   assertValidAddress(trimmed);

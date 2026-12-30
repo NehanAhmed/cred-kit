@@ -51,14 +51,25 @@ const isSyntheticOAuthEmail = (email: string): boolean => {
 const providerFieldFor = (provider: 'google' | 'github'): 'googleId' | 'githubId' =>
   provider === 'google' ? 'googleId' : 'githubId';
 
+const stripUsernameEdgeCharacters = (value: string): string => {
+  const isEdgeCharacter = (character: string | undefined): boolean =>
+    character === '.' || character === '_' || character === '-';
+  let start = 0;
+  let end = value.length;
+
+  while (start < end && isEdgeCharacter(value[start])) start += 1;
+  while (end > start && isEdgeCharacter(value[end - 1])) end -= 1;
+
+  return value.slice(start, end);
+};
+
 const generateUniqueUsername = async (
   base: string,
   deps: { userDatabase: UserDatabaseAdapter }
 ): Promise<string> => {
-  const sanitized = normalizeUsername(base)
-    .replace(/[^a-z0-9_.-]/g, '')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .slice(0, 24);
+  const sanitized = stripUsernameEdgeCharacters(
+    normalizeUsername(base).replace(/[^a-z0-9_.-]/g, '')
+  ).slice(0, 24);
 
   const fallback = `user_${crypto.randomBytes(4).toString('hex')}`;
   const usableBase = sanitized.length >= 3 ? sanitized : fallback;
