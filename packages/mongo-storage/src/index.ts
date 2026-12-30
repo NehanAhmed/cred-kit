@@ -31,6 +31,8 @@ export interface MongooseStorage {
   refreshToken: RefreshTokenDatabaseAdapter;
   auditLogs: AuditDatabaseAdapter;
   ready: () => Promise<void>;
+  /** Verifies the underlying MongoDB connection is alive. */
+  ping: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -133,6 +135,12 @@ export function mongooseStorage(options: MongooseStorageOptions): MongooseStorag
       // security contract (for example unique lookup ids and unverified-account
       // expiry). Do not report ready before they exist.
       await Promise.all([UserModel.init(), RefreshTokenModel.init(), AuditLogModel.init()]);
+    },
+    ping: async () => {
+      if (connection.readyState !== 1 || !connection.db) {
+        throw new Error('mongooseStorage: MongoDB connection is not ready');
+      }
+      await connection.db.admin().ping();
     },
     close: async () => {
       if (owned) await connection.close();

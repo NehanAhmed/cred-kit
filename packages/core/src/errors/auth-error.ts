@@ -26,7 +26,11 @@ export type AuthErrorCode =
   | 'OAUTH_LINK_INVALID'
   | 'DUPLICATE_KEY'
   | 'INVALID_USERNAME'
-  | 'INVALID_PASSWORD';
+  | 'INVALID_PASSWORD'
+  | 'INVALID_REQUEST'
+  | 'INVALID_PROFILE'
+  | 'LOCAL_AUTH_DISABLED'
+  | 'CONFIRMATION_REQUIRED';
 
 export class AuthError extends Error {
   constructor(

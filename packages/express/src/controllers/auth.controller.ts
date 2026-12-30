@@ -20,6 +20,7 @@ import {
   setAuthCookies
 } from '../helpers/cookie.helper.js';
 import { getRequestContext, readRouteParam } from '../helpers/request.helper.js';
+import { rotateCsrfToken } from '../middleware/csrf.middleware.js';
 import type { CredCoreDeps } from '../types.js';
 
 /**
@@ -66,7 +67,17 @@ export const createAuthController = (
 
       await registerUser(input, deps, getRequestContext(req), config.core);
 
-      sendSuccess(res, {}, 'User registered successfully. Verify your email first.', 201);
+      // Neutral response: registration must not disclose whether the account
+      // already existed. When verification is disabled, the account is usable
+      // immediately.
+      sendSuccess(
+        res,
+        {},
+        config.core.requireEmailVerification
+          ? 'If the details are valid, a verification email has been sent.'
+          : 'Registration successful.',
+        201
+      );
     },
 
     login: async (req, res) => {
@@ -75,6 +86,7 @@ export const createAuthController = (
       const result = await loginUser(input, deps, authConfig, getRequestContext(req));
 
       setAuthCookies(res, result, config);
+      rotateCsrfToken(res, config);
 
       sendSuccess(res, { user: result.user }, 'Logged in successfully');
     },
@@ -93,6 +105,7 @@ export const createAuthController = (
       );
 
       clearAuthCookies(res, config);
+      rotateCsrfToken(res, config);
 
       sendSuccess(res, null, 'Logged out successfully');
     },
@@ -104,6 +117,7 @@ export const createAuthController = (
         const tokens = await refreshUser({ rawToken, ...getRequestContext(req) }, deps, authConfig);
 
         setAuthCookies(res, tokens, config);
+        rotateCsrfToken(res, config);
 
         sendSuccess(res, null, 'Token refreshed successfully');
       } catch (error) {
@@ -112,6 +126,7 @@ export const createAuthController = (
         // clear (and must match the shipped API's 401 response).
         if (rawToken && error instanceof AuthError && SESSION_INVALIDATING_CODES.has(error.code)) {
           clearAuthCookies(res, config);
+          rotateCsrfToken(res, config);
         }
 
         throw error;

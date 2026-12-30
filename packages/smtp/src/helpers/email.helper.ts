@@ -1,11 +1,14 @@
 import {
   accountDeleted,
+  accountExists,
+  accountLocked,
   emailVerification,
   newLogin,
   oauthAccountLinked,
   passwordChanged,
   passwordReset,
   passwordResetCompleted,
+  sessionRevoked,
   type EmailAdapter,
   type EmailSendOptions,
   type NewLoginDetails
@@ -22,7 +25,34 @@ const OAUTH_ACCOUNT_LINKED_SUBJECT = 'OAuth Account Linked';
 const PASSWORD_CHANGED_SUBJECT = 'Password Changed';
 const PASSWORD_RESET_COMPLETED_SUBJECT = 'Password Reset Completed';
 const ACCOUNT_DELETED_SUBJECT = 'Account Deleted';
+const ACCOUNT_EXISTS_SUBJECT = 'Account Already Exists';
+const ACCOUNT_LOCKED_SUBJECT = 'Account Locked';
+const SESSION_REVOKED_SUBJECT = 'Sessions Revoked';
 const NEW_LOGIN_SUBJECT = 'New Login';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const assertSafeEmailUrl = (name: string, url: URL): void => {
+  if (url.protocol === 'https:') {
+    return;
+  }
+
+  if (
+    url.protocol === 'http:' &&
+    process.env.NODE_ENV !== 'production' &&
+    LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+  ) {
+    return;
+  }
+
+  throw new Error(
+    `${PREFIX}: "${name}" must use https${
+      process.env.NODE_ENV === 'production'
+        ? ''
+        : ' (http is allowed only for localhost in non-production)'
+    }, received "${url.protocol}"`
+  );
+};
 
 /** Transport-neutral message handed to an email transport. */
 export type OutboundEmail = {
@@ -129,6 +159,8 @@ const parseBackendUrl = (value: string): string => {
     throw new Error(`${PREFIX}: "BACKEND_URL" must use http or https, received "${url.protocol}"`);
   }
 
+  assertSafeEmailUrl('BACKEND_URL', url);
+
   if (url.search !== '' || url.hash !== '') {
     throw new Error(`${PREFIX}: "BACKEND_URL" must not contain a query string or fragment`);
   }
@@ -213,6 +245,8 @@ const parseResetUrl = (value: string): string => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`${PREFIX}: reset URL must use http or https`);
   }
+
+  assertSafeEmailUrl('reset URL', url);
 
   const token = new URLSearchParams(url.hash.slice(1)).get('token');
   if (!token) {
@@ -311,6 +345,19 @@ export const createEmailAdapter = (
     },
     sendAccountDeleted: async (email: string, options?: EmailSendOptions): Promise<void> => {
       await sendMessage(email, ACCOUNT_DELETED_SUBJECT, accountDeleted(), options);
+    },
+    sendAccountExists: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, ACCOUNT_EXISTS_SUBJECT, accountExists(), options);
+    },
+    sendAccountLocked: async (
+      email: string,
+      details: { lockoutUntil: Date },
+      options?: EmailSendOptions
+    ): Promise<void> => {
+      await sendMessage(email, ACCOUNT_LOCKED_SUBJECT, accountLocked(details), options);
+    },
+    sendSessionRevoked: async (email: string, options?: EmailSendOptions): Promise<void> => {
+      await sendMessage(email, SESSION_REVOKED_SUBJECT, sessionRevoked(), options);
     },
     sendNewLogin: async (
       email: string,

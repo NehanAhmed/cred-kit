@@ -62,8 +62,11 @@ const login = async (
 const getCsrf = async (app: Express): Promise<{ token: string; cookie: string }> => {
   const response = await request(app).get('/api/auth/csrf-token').expect(200);
   const token = response.body.data.csrfToken as string;
+  const cookie = getSetCookies(response)
+    .map((value) => value.split(';')[0])
+    .join('; ');
 
-  return { token, cookie: `csrfToken=${token}` };
+  return { token, cookie };
 };
 
 describe('auth routes', () => {
@@ -75,7 +78,7 @@ describe('auth routes', () => {
     expect(register.status).toBe(201);
     expect(register.body).toEqual({
       success: true,
-      message: 'User registered successfully. Verify your email first.',
+      message: 'If the details are valid, a verification email has been sent.',
       data: {},
       requestId: expect.any(String)
     });
@@ -482,6 +485,26 @@ describe('auth routes', () => {
     await login(app, TEST_USER.email, 'ChangedPass1');
   });
 
+  it('requires the current password before deleting an account', async () => {
+    const { app, fakes } = createTestApp();
+    await registerAndVerify(app, fakes);
+    const session = await login(app);
+    const csrf = await getCsrf(app);
+
+    const blocked = await request(app)
+      .delete('/api/profile/me')
+      .set(
+        'Cookie',
+        `${csrf.cookie}; token=${session.accessToken}; refreshToken=${session.refreshToken}`
+      )
+      .set('x-csrf-token', csrf.token);
+
+    expect(blocked.status).toBe(400);
+    expect(blocked.body.message).toBe('Current password is incorrect');
+    expect(fakes.users.users).toHaveLength(1);
+    expect(fakes.tokens.tokens).toHaveLength(1);
+  });
+
   it('invalidates existing access tokens and clears cookies on account deletion', async () => {
     const { app, fakes } = createTestApp();
     await registerAndVerify(app, fakes);
@@ -494,7 +517,8 @@ describe('auth routes', () => {
         'Cookie',
         `${csrf.cookie}; token=${session.accessToken}; refreshToken=${session.refreshToken}`
       )
-      .set('x-csrf-token', csrf.token);
+      .set('x-csrf-token', csrf.token)
+      .send({ password: TEST_USER.password });
 
     expect(deleted.status).toBe(200);
     expect(deleted.body.message).toBe('Account deleted successfully');

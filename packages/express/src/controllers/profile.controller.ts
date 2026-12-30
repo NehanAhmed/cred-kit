@@ -12,6 +12,7 @@ import type { ResolvedCredExpressConfig } from '../config.js';
 import { sendError, sendSuccess } from '../helpers/api.helper.js';
 import { clearAuthCookies } from '../helpers/cookie.helper.js';
 import { getAuthenticatedUser, getRequestContext } from '../helpers/request.helper.js';
+import { rotateCsrfToken } from '../middleware/csrf.middleware.js';
 import type { CredCoreDeps } from '../types.js';
 
 export interface CredProfileController {
@@ -78,10 +79,20 @@ export const createProfileController = (
 
     deleteAccount: async (req, res) => {
       const user = getAuthenticatedUser(res);
+      const input = (req.body ?? {}) as { password?: string; confirm?: boolean };
 
-      await deleteAccountUser({ userId: user.id, ...getRequestContext(req) }, deps);
+      await deleteAccountUser(
+        {
+          userId: user.id,
+          password: input.password,
+          confirm: input.confirm,
+          ...getRequestContext(req)
+        },
+        deps
+      );
 
       clearAuthCookies(res, config);
+      rotateCsrfToken(res, config);
 
       sendSuccess(res, null, 'Account deleted successfully');
     },

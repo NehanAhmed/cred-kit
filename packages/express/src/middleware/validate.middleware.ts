@@ -1,4 +1,5 @@
 import type { RequestHandler } from 'express';
+import { sendJson } from '../helpers/api.helper.js';
 
 /**
  * Structural subset of a Zod schema. The adapter does not depend on Zod
@@ -25,7 +26,7 @@ export const validate = <T>(schema: ValidationSchema<T>): RequestHandler => {
     const result = schema.safeParse(req.body);
 
     if (!result.success) {
-      res.status(400).json({ errors: result.error.issues });
+      sendJson(res, 400, { errors: result.error.issues });
       return;
     }
 

@@ -35,18 +35,20 @@ ESM only · Node.js 22+ · MIT
 
 ## Why this package
 
-cred-kit needs to send seven transactional/security emails: address verification, password reset,
-OAuth account-linked notice, password changed, password reset completed, account deleted, and new
-login notification. The messages themselves — subjects, HTML, expiry copy, and the link builders —
-belong to `@cred-kit/core`. The transport that actually delivers them is an operational decision: a
-self-hosted SMTP relay in one deployment, a hosted API in another.
+cred-kit needs to send ten transactional/security emails: address verification, password reset,
+OAuth account-linked notice, password changed, password reset completed, account deleted, account
+exists, account locked, sessions revoked, and new-login notification. The messages themselves —
+subjects, HTML, expiry copy, and the link builders — belong to `@cred-kit/core`. The transport that
+actually delivers them is an operational decision: a self-hosted SMTP relay in one deployment, a
+hosted API in another.
 
 `@cred-kit/smtp` keeps that decision at the edge:
 
 - **One contract in.** It returns core's `EmailAdapter`, including the required
-  `sendEmailVerification` and `sendPasswordReset` methods and all five optional notification methods
+  `sendEmailVerification` and `sendPasswordReset` methods and all eight optional notification methods
   (`sendOAuthAccountLinked`, `sendPasswordChanged`, `sendPasswordResetCompleted`,
-  `sendAccountDeleted`, `sendNewLogin`).
+  `sendAccountDeleted`, `sendNewLogin`, `sendAccountExists`, `sendAccountLocked`,
+  `sendSessionRevoked`).
 - **Two transports out.** SMTP via Nodemailer, or Resend over HTTPS.
 - **No drift.** Both transports share the same adapter, so link handling, subjects and expiry
   formatting are identical regardless of provider.
@@ -60,11 +62,12 @@ self-hosted SMTP relay in one deployment, a hosted API in another.
 | Area | Behavior |
 | --- | --- |
 | Transports | SMTP (pooled Nodemailer) and Resend (`POST /emails`) |
-| Message intents | Verification link, client password-reset link, OAuth linked, password changed, reset completed, account deleted, and new-login notices |
+| Message intents | Verification link, client password-reset link, OAuth linked, password changed, reset completed, account deleted, account exists, account locked, sessions revoked, and new-login notices |
 | Provider selection | Explicit `provider` wins; required in production and when both `SMTP_HOST` and `RESEND_API_KEY` are configured; development auto-detects Resend when a key is present, else SMTP |
-| Validation | Options, `EMAIL_FROM` (single address, no control characters), `BACKEND_URL`, Resend HTTPS base URL, reset URLs, and TLS combinations are validated at construction/send time |
-| SMTP hardening | TLS 1.2 floor, `requireTLS` by default (rejects `false` with credentials or production non-loopback hosts), pooled connections, finite timeouts |
-| Resend hardening | HTTPS required except loopback HTTP endpoints, per-attempt timeouts, bounded retries with jitter, `Retry-After`, bounded error response reading (8 KB) and 300-char provider detail, sanitized `Idempotency-Key` limited to 128 characters |
+| Validation | Options, `EMAIL_FROM` (single address, no control characters), `BACKEND_URL`, Resend base URL, and reset URLs require HTTPS in production (loopback HTTP allowed only outside production); TLS combinations are validated at construction/send time |
+| SMTP hardening | TLS 1.2 floor, `requireTLS` by default (rejects `false` with credentials or production non-loopback hosts), pooled connections, finite timeouts (5s connect/greeting, 15s socket) |
+| Resend hardening | HTTPS in production except non-production loopback HTTP endpoints, 5s per-attempt timeout default, bounded retries with jitter, `Retry-After`, bounded error response reading (8 KB) and 300-char provider detail, sanitized `Idempotency-Key` limited to 128 characters |
+| Reliability guard | Process-local bounded concurrency and queue (default 5 concurrent, 50 queued) plus a circuit breaker after 5 consecutive failures with a 30s cooldown |
 | Observability | Optional logger reports the selected provider; failures carry the transport error as `cause`; recipient addresses are omitted and the API key is redacted from messages; `emailService` returns the selected `provider` |
 | Runtime footprint | `@cred-kit/core` is a dependency and `nodemailer` is a peer; the only Node built-in used is `node:crypto` |
 | Types | Full TypeScript declarations, ESM output |
@@ -138,6 +141,9 @@ await EMAIL.sendPasswordChanged?.('user@example.com', { idempotencyKey: 'req-1:p
 await EMAIL.sendPasswordResetCompleted?.('user@example.com');
 await EMAIL.sendAccountDeleted?.('user@example.com');
 await EMAIL.sendNewLogin?.('user@example.com', { ip: '203.0.113.10', userAgent: 'Mozilla/5.0' });
+await EMAIL.sendAccountExists?.('user@example.com');
+await EMAIL.sendAccountLocked?.('user@example.com', { lockoutUntil: new Date(Date.now() + 900_000) });
+await EMAIL.sendSessionRevoked?.('user@example.com');
 ```
 
 `sendPasswordReset` receives the **complete client reset URL** built by core from the configured
@@ -151,8 +157,8 @@ lets core handle failures deliberately: registration keeps a pending account wit
 timestamps so the user can retry, and password-reset delivery is scheduled asynchronously by core
 with best-effort rollback of the pending token/counters rather than surfacing a delivery error to
 the client. Notification sends (OAuth linked, password changed, reset completed, account deleted,
-new login) are best-effort: core swallows their rejections so a delivery failure never undoes the
-completed operation.
+new login, account exists, account locked, sessions revoked) are best-effort: core swallows their
+rejections so a delivery failure never undoes the completed operation.
 
 `EmailSendOptions` accepts an optional `idempotencyKey`. Core passes
 `${requestId}:${operation}` so retries can be correlated across logs and providers. Resend forwards
@@ -197,10 +203,11 @@ exported if you need the same decision logic elsewhere.
 
 ## What gets sent
 
-Both transports send exactly one HTML part. All seven templates come from `@cred-kit/core`
+Both transports send exactly one HTML part. All ten templates come from `@cred-kit/core`
 (`emailVerification`, `passwordReset`, `oauthAccountLinked`, `passwordChanged`,
-`passwordResetCompleted`, `accountDeleted`, `newLogin`); this package supplies the verification link,
-the reset expiry line, validates the caller's reset URL, and supplies the new-login details.
+`passwordResetCompleted`, `accountDeleted`, `accountExists`, `accountLocked`, `sessionRevoked`,
+`newLogin`); this package supplies the verification link, the reset expiry line, validates the
+caller's reset URL, and supplies the new-login/lockout details.
 
 | Adapter method | Subject | Content |
 | --- | --- | --- |
@@ -210,6 +217,9 @@ the reset expiry line, validates the caller's reset URL, and supplies the new-lo
 | `sendPasswordChanged(email, options?)` | `Password Changed` | Security notice that the password was changed |
 | `sendPasswordResetCompleted(email, options?)` | `Password Reset Completed` | Security notice that the reset completed |
 | `sendAccountDeleted(email, options?)` | `Account Deleted` | Security notice that the account was deleted |
+| `sendAccountExists(email, options?)` | `Account Already Exists` | Neutral notice that an account exists for the address; no link |
+| `sendAccountLocked(email, details, options?)` | `Account Locked` | Security notice with optional `details.lockoutUntil` timestamp |
+| `sendSessionRevoked(email, options?)` | `Sessions Revoked` | Security notice that reuse detection revoked sessions |
 | `sendNewLogin(email, details, options?)` | `New Login` | Alert showing optional IP `details.ip` and user agent `details.userAgent` |
 
 Details:
@@ -218,7 +228,8 @@ Details:
   (including CR/LF). A display name in `Name <address@example.com>` form is allowed when it contains
   no invalid characters; multiple addresses or malformed brackets are rejected. The validated string
   is used verbatim.
-- `BACKEND_URL` must be an absolute `http(s)` URL with no query string or fragment. It is
+- `BACKEND_URL` must be an absolute `http(s)` URL with no query string or fragment, and must use
+  `https` in production (plain `http` is accepted only for loopback hosts outside production). It is
   normalized once: trailing slashes are stripped, so both `https://api.example.com` and
   `https://api.example.com/` produce a single-slash URL.
 - `authPathPrefix` defaults to `/api/auth` and applies **only to verification links**. Set it when
@@ -226,8 +237,9 @@ Details:
   cannot be `/`, and must not contain a query string, fragment, whitespace, or quote characters.
 - Verification tokens are URL-encoded before they are embedded.
 - `sendPasswordReset` rejects a reset URL that is relative, uses a scheme other than `http`/`https`,
-  or does not carry a non-empty `token` parameter in its fragment. The URL is otherwise passed
-  through verbatim — the token stays in the fragment and is never placed in a path or query string.
+  uses plain `http` in production (or on a non-loopback host outside production), or does not carry
+  a non-empty `token` parameter in its fragment. The URL is otherwise passed through verbatim — the
+  token stays in the fragment and is never placed in a path or query string.
 - The reset email states when the link expires, formatted in `timeZone` (default `UTC`) with an
   explicit zone suffix, for example `Nov 19, 2026, 9:15 AM UTC`.
 - The package never places a raw verification token or reset token in an error message; wrapper
@@ -249,13 +261,17 @@ Passed to `emailService(options)`.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `EMAIL_FROM` | `string` | **required** | Single envelope sender for every message (max 320 chars, no control characters, valid address or `Name <address>`). Used verbatim after validation. |
-| `BACKEND_URL` | `string` | **required** | Absolute `http(s)` base URL used to build verification links. Must not contain a query string or fragment. |
+| `BACKEND_URL` | `string` | **required** | Absolute `https` base URL used to build verification links (`http` only for loopback outside production). Must not contain a query string or fragment. |
 | `authPathPrefix` | `string` | `'/api/auth'` | Public path prefix for the auth routes, used in verification links only. Must start with `/`, must not be `/` or end with `/`, and must not contain a query string, fragment, whitespace, or quote characters. |
 | `provider` | `'smtp' \| 'resend'` | required in production; dev auto-detects | Forces a transport. Required when `NODE_ENV=production` or when both `SMTP_HOST` and `RESEND_API_KEY` are configured. |
 | `logger` | `EmailServiceLogger` | none | Optional logger object. `info` receives `@cred-kit/smtp: selected email provider "<provider>"` at startup. |
 | `timeZone` | `string` | `'UTC'` | IANA time zone used for the reset-link expiry. Invalid zones throw. |
 | `resetTokenTtlMs` | `number` | `3_600_000` (1 hour) | Lifetime shown in the reset email's expiry line. Must be a positive integer. |
 | `verifyOnStart` | `boolean` | `false` | Runs `verify()` during construction and throws if it fails. |
+| `maxConcurrentSends` | `number` | `5` | Maximum sends in flight at once (`1`–`1000`); additional sends wait in the queue. |
+| `maxQueuedSends` | `number` | `50` | Maximum sends waiting for a slot (`1`–`10_000`); excess sends reject with `email send queue is full`. |
+| `circuitBreaker.failureThreshold` | `number` | `5` | Consecutive provider failures before the circuit opens (`1`–`1000`). |
+| `circuitBreaker.cooldownMs` | `number` | `30_000` | How long the open circuit rejects sends before one probe is allowed (`1`–`3_600_000`). |
 
 `emailService` is `async`, but it performs no network I/O unless `verifyOnStart` is `true`. It
 resolves to `{ EMAIL, provider, verify, close }`; `provider` is the selected `'smtp' | 'resend'`.
@@ -275,9 +291,9 @@ default.
 | `requireTLS` | `boolean \| string` | `true` unless SMTPS | Starts with `STARTTLS` and refuses plaintext. Ignored when `secure` is enabled. Setting it to `false` is rejected when credentials are configured or when `NODE_ENV=production` and the host is not loopback (`localhost`, `127.0.0.1`, `::1`, `[::1]`). |
 | `maxConnections` | `number` | `5` | Pooled connections, `1`–`100`. |
 | `maxMessages` | `number` | `100` | Messages per connection before reconnecting. |
-| `timeouts.connection` | `number` | `10_000` ms | Time allowed to establish the TCP connection. |
-| `timeouts.greeting` | `number` | `10_000` ms | Time allowed for the server greeting. |
-| `timeouts.socket` | `number` | `30_000` ms | Socket inactivity tolerated. |
+| `timeouts.connection` | `number` | `5_000` ms | Time allowed to establish the TCP connection. |
+| `timeouts.greeting` | `number` | `5_000` ms | Time allowed for the server greeting. |
+| `timeouts.socket` | `number` | `15_000` ms | Socket inactivity tolerated. |
 
 Behavioral notes:
 
@@ -301,8 +317,8 @@ Used only when the Resend provider is selected.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `RESEND_API_KEY` | `string` | **required** | Bearer token. Redacted from every error message. |
-| `RESEND_BASE_URL` | `string` | `https://api.resend.com` | Absolute URL without query or fragment; must use `https` except plain `http` on loopback hosts (`localhost`, `127.0.0.1`, `::1`, `[::1]`); trailing slashes are stripped. |
-| `requestTimeoutMs` | `number` | `10_000` ms | Per-attempt timeout, `1`–`120_000`. |
+| `RESEND_BASE_URL` | `string` | `https://api.resend.com` | Absolute URL without query or fragment; must use `https` in production (plain `http` allowed only on loopback hosts outside production); trailing slashes are stripped. |
+| `requestTimeoutMs` | `number` | `5_000` ms | Per-attempt timeout, `1`–`120_000`. |
 | `retry.maxAttempts` | `number` | `3` | Total attempts including the first, `1`–`10`. `1` disables retries. |
 | `retry.initialDelayMs` | `number` | `500` ms | Base delay before the first retry, `1`–`60_000`. |
 | `retry.maxDelayMs` | `number` | `5_000` ms | Upper bound for any single delay, `1`–`60_000`. |
@@ -347,7 +363,7 @@ const { EMAIL, provider, verify, close } = await emailService(options);
 
 | Member | Type | Behavior |
 | --- | --- | --- |
-| `EMAIL` | `EmailAdapter` | Core's contract: required `sendEmailVerification` and `sendPasswordReset`, plus optional `sendOAuthAccountLinked`, `sendPasswordChanged`, `sendPasswordResetCompleted`, `sendAccountDeleted`, and `sendNewLogin`. |
+| `EMAIL` | `EmailAdapter` | Core's contract: required `sendEmailVerification` and `sendPasswordReset`, plus optional `sendOAuthAccountLinked`, `sendPasswordChanged`, `sendPasswordResetCompleted`, `sendAccountDeleted`, `sendNewLogin`, `sendAccountExists`, `sendAccountLocked`, and `sendSessionRevoked`. |
 | `provider` | `'smtp' \| 'resend'` | The selected transport. |
 | `verify()` | `() => Promise<void>` | SMTP: opens a connection and authenticates. Resend: `GET /domains`. Rejects on failure. |
 | `close()` | `() => void` | SMTP: closes the pool. Resend: no-op (stateless HTTP). |
@@ -376,6 +392,9 @@ name the offending option, for example:
 @cred-kit/smtp: "requireTLS" cannot be false when SMTP credentials are configured
 @cred-kit/smtp: "requireTLS" cannot be false in production for non-loopback SMTP host "smtp.example.com"
 @cred-kit/smtp: base URL must use https (http is allowed only for localhost test endpoints), received "http:"
+@cred-kit/smtp: "BACKEND_URL" must use https in production, received "http:"
+@cred-kit/smtp: email delivery temporarily paused after repeated provider failures
+@cred-kit/smtp: email send queue is full
 @cred-kit/smtp: invalid "timeZone" "Mars/Olympus"
 @cred-kit/smtp: reset URL must be an absolute URL
 @cred-kit/smtp: reset URL must use http or https
@@ -427,8 +446,9 @@ Any occurrence of the API key is replaced with `[redacted]`.
   Resend `Idempotency-Key` values are sanitized to a safe character set and bounded length.
 - **Input validation at the boundary.** `BACKEND_URL`, `RESEND_BASE_URL`, reset URLs, time zones,
   ports, integer bounds and booleans are all validated before any I/O happens.
-- **Bounded egress.** HTTP attempts are timeout-bounded, response error bodies are byte-bounded, and
-  retries are capped in count and delay.
+- **Bounded egress.** HTTP attempts are timeout-bounded, response error bodies are byte-bounded,
+  retries are capped in count and delay, concurrent/queued sends are bounded per process, and a
+  circuit breaker fails fast during provider outages.
 
 ## Using it with `@cred-kit/core`
 
@@ -470,9 +490,10 @@ Notes:
   verification handles delivery failure without surfacing it. Do not swallow rejections from direct
   calls.
 - The notification methods (`sendOAuthAccountLinked`, `sendPasswordChanged`,
-  `sendPasswordResetCompleted`, `sendAccountDeleted`, `sendNewLogin`) are optional on core's
-  `EmailAdapter`. This package implements all of them; core calls each when present and treats
-  failures as best-effort so a delivery problem never undoes the completed operation.
+  `sendPasswordResetCompleted`, `sendAccountDeleted`, `sendNewLogin`, `sendAccountExists`,
+  `sendAccountLocked`, `sendSessionRevoked`) are optional on core's `EmailAdapter`. This package
+  implements all of them; core calls each when present and treats failures as best-effort so a
+  delivery problem never undoes the completed operation.
 - Core passes `EmailSendOptions.idempotencyKey` as `${requestId}:${operation}` for retry
   correlation where the adapter accepts options.
 - The package does not read `process.env` or load dotenv. Read environment variables in your
@@ -500,6 +521,8 @@ import {
   type FetchLike,
   type HttpClient,
   type RetryOptions,
+  type EmailCircuitBreakerOptions,
+  type EmailSendGuardOptions,
 } from '@cred-kit/smtp';
 ```
 
@@ -516,6 +539,7 @@ import {
 | `resendOptions`, `ResendSender` | types | Resend configuration and sender shape. |
 | `EmailSender`, `OutboundEmail` | types | Transport-neutral message and send function. |
 | `EmailSendOptions`, `NewLoginDetails` | types | Re-exported core options for idempotency keys and new-login details. |
+| `EmailCircuitBreakerOptions`, `EmailSendGuardOptions` | types | Reliability guard and circuit-breaker configuration. |
 | `FetchLike`, `HttpClient`, `RetryOptions` | types | HTTP client contracts used by the Resend adapter. |
 
 The transport factories (`getTransporter`, `smtpSend`, `createResendSender`, `createHttpClient`,
@@ -533,7 +557,7 @@ This package is deliberately narrow. It does **not**:
 - manage Resend domains or sender verification;
 - read environment variables or configuration files.
 
-It only turns the seven core email intents (verification, password reset, and the five optional
+It only turns the ten core email intents (verification, password reset, and the eight optional
 security notifications) into messages and hands them to a transport.
 
 ## Project layout
@@ -547,6 +571,7 @@ src/
     transporter.ts          Nodemailer transport factory, defaults, smtpSend
     resend.ts               Resend sender (POST /emails, GET /domains)
     http.ts                 JSON HTTP client, retries, idempotency, EmailApiError
+    reliability.ts          Process-local concurrency/queue guard and circuit breaker
   __tests__/
     http-fakes.ts           Fetch harness and response helpers used by tests
   *.test.ts                 Vitest suites colocated with the modules they cover
@@ -574,12 +599,12 @@ pnpm --filter @cred-kit/smtp build
 | `test` | `vitest run` | Runs the suite once. |
 | `test:watch` | `vitest` | Runs in watch mode. |
 
-The suite currently contains **104 tests across 5 files** (`index`, `email.helper`, `transporter`,
-`resend`, `http`). None of them require network access or a real provider: SMTP is exercised
-through transport construction and a mocked `sendMail`, and Resend through an injected `fetch`.
-Coverage includes provider-resolution rules, `EMAIL_FROM`/reset-URL validation, all seven email
-intents, TLS guards, idempotency-key sanitization, bounded provider error bodies, and retry
-behavior.
+The suite currently contains **118 tests across 6 files** (`index`, `email.helper`, `transporter`,
+`resend`, `http`, `reliability`). None of them require network access or a real provider: SMTP is
+exercised through transport construction and a mocked `sendMail`, and Resend through an injected
+`fetch`. Coverage includes provider-resolution rules, `EMAIL_FROM`/URL validation, all ten email
+intents, TLS guards, idempotency-key sanitization, bounded provider error bodies, retry behavior,
+and concurrency/queue/circuit-breaker protection.
 
 The package builds to a single ESM entry point with `sideEffects: false`, so bundlers can
 tree-shake it. It targets Node.js 22 and newer (`engines.node: ">=22"`).
@@ -597,7 +622,9 @@ tree-shake it. It targets Node.js 22 and newer (`engines.node: ">=22"`).
 | `"EMAIL_FROM" must contain a valid single email address` / `exactly one address` | `EMAIL_FROM` is multi-address, malformed, or has an invalid display name. |
 | `"EMAIL_FROM" must not contain control characters` | CR/LF or another control character was found in the sender. |
 | `"BACKEND_URL" must be an absolute URL` | A bare host such as `api.example.com` was supplied; include the scheme. |
-| `base URL must use https ...` | `RESEND_BASE_URL` uses plain HTTP on a non-loopback host. |
+| `"BACKEND_URL" must use https ...` / `reset URL must use https ...` | Plain HTTP was used in production (or on a non-loopback host outside production). |
+| `base URL must use https ...` | `RESEND_BASE_URL` uses plain HTTP on a non-loopback host, or uses HTTP in production. |
+| `email delivery temporarily paused ...` / `email send queue is full` | The send guard's circuit breaker is open after repeated provider failures, or the bounded send queue is saturated. |
 | `reset URL must carry the token in a #token= fragment` | A reset URL was built without a `#token=...` fragment, or put the token in the path/query instead. |
 | `"RESEND_API_KEY" is required for the Resend provider` | Resend was pinned or auto-selected, but the key is blank. |
 | `GET /domains failed with 401` | The Resend key is invalid or revoked. |

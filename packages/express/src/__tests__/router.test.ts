@@ -44,8 +44,10 @@ const startGoogle = async (
 ): Promise<{
   state: string;
   stateCookie: string;
+  stateCookieName: string;
   verifier: string;
   verifierCookie: string;
+  verifierCookieName: string;
   codeChallenge: string | null;
   codeChallengeMethod: string | null;
   response: request.Response;
@@ -58,13 +60,17 @@ const startGoogle = async (
   if (!state) throw new Error('Google authorization URL did not include state');
 
   const cookies = getSetCookies(response);
-  const stateCookie = cookieValue(findCookie(cookies, 'oauth_state'));
-  const verifierCookie = cookieValue(findCookie(cookies, 'oauth_code_verifier'));
+  const stateCookieHeader = findCookie(cookies, 'oauth_state');
+  const verifierCookieHeader = findCookie(cookies, 'oauth_code_verifier');
+  const stateCookie = cookieValue(stateCookieHeader);
+  const verifierCookie = cookieValue(verifierCookieHeader);
   return {
     state,
     stateCookie,
+    stateCookieName: stateCookieHeader.slice(0, stateCookieHeader.indexOf('=')),
     verifier: verifierCookie,
     verifierCookie,
+    verifierCookieName: verifierCookieHeader.slice(0, verifierCookieHeader.indexOf('=')),
     codeChallenge: location.searchParams.get('code_challenge'),
     codeChallengeMethod: location.searchParams.get('code_challenge_method'),
     response
@@ -75,7 +81,9 @@ const getSetCookies = (response: request.Response): string[] =>
   (response.headers['set-cookie'] as unknown as string[] | undefined) ?? [];
 
 const findCookie = (cookies: string[], name: string): string => {
-  const cookie = cookies.find((value) => value.startsWith(`${name}=`));
+  const cookie = cookies.find(
+    (value) => value.startsWith(`${name}=`) || value.startsWith(`__Host-${name}=`)
+  );
   if (!cookie) throw new Error(`missing ${name} cookie`);
   return cookie;
 };
@@ -113,6 +121,25 @@ describe('router mounts', () => {
     const response = await request(app).get('/api/does-not-exist');
 
     expect(response.status).toBe(404);
+  });
+
+  it('sets no-store/no-referrer headers and omits ETag on responses', async () => {
+    const { app } = createTestApp();
+
+    const response = await request(app).get('/api/auth/csrf-token');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers.pragma).toBe('no-cache');
+    expect(response.headers.vary).toBe('Cookie');
+    expect(response.headers['referrer-policy']).toBe('no-referrer');
+    expect(response.headers.etag).toBeUndefined();
+
+    const invalid = await request(app).post('/api/auth').send({});
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers['cache-control']).toBe('no-store');
+    expect(invalid.headers['referrer-policy']).toBe('no-referrer');
+    expect(invalid.headers.etag).toBeUndefined();
   });
 
   it('returns the Zod issue shape for an invalid registration body', async () => {
@@ -194,7 +221,11 @@ describe('OAuth routes', () => {
     const response = await request(app).get('/api/auth/google');
 
     expect(response.status).toBe(302);
-    expect(findCookie(getSetCookies(response), 'oauth_state')).toContain('Secure');
+    const stateCookie = findCookie(getSetCookies(response), 'oauth_state');
+    expect(stateCookie).toBeTruthy();
+    expect(stateCookie.startsWith('__Host-oauth_state=')).toBe(true);
+    expect(stateCookie).toContain('Secure');
+    expect(stateCookie).toContain('Path=/');
   });
 
   it('clears the oauth_state cookie without Secure outside production', async () => {
@@ -224,11 +255,18 @@ describe('OAuth routes', () => {
     const response = await request(app)
       .get('/api/auth/google/callback')
       .query({ state: 'matching-state' })
-      .set('Cookie', 'oauth_state=matching-state; oauth_code_verifier=verifier-value');
+      .set(
+        'Cookie',
+        '__Host-oauth_state=matching-state; __Host-oauth_code_verifier=verifier-value'
+      );
 
     expect(response.status).toBe(302);
-    expect(findCookie(getSetCookies(response), 'oauth_state')).toContain('Secure');
-    expect(findCookie(getSetCookies(response), 'oauth_code_verifier')).toContain('Secure');
+    const clearedState = findCookie(getSetCookies(response), 'oauth_state');
+    const clearedVerifier = findCookie(getSetCookies(response), 'oauth_code_verifier');
+    expect(clearedState.startsWith('__Host-oauth_state=')).toBe(true);
+    expect(clearedState).toContain('Secure');
+    expect(clearedVerifier.startsWith('__Host-oauth_code_verifier=')).toBe(true);
+    expect(clearedVerifier).toContain('Secure');
   });
 
   it('redirects to the client when the provider is not configured', async () => {
@@ -574,7 +612,8 @@ describe('OAuth account linking and provider verification', () => {
       oauth: GOOGLE_OAUTH,
       cookies: { sameSite: 'none', secure: true }
     });
-    const { state, stateCookie, verifierCookie } = await startGoogle(app);
+    const { state, stateCookie, stateCookieName, verifierCookie, verifierCookieName } =
+      await startGoogle(app);
     mockGoogleFetch({
       sub: 'google-cross-site',
       email: 'crosssite@example.com',
@@ -585,7 +624,7 @@ describe('OAuth account linking and provider verification', () => {
     const callback = await request(app)
       .get('/api/auth/google/callback')
       .query({ code: 'authorization-code', state })
-      .set('Cookie', `oauth_state=${stateCookie}; oauth_code_verifier=${verifierCookie}`);
+      .set('Cookie', `${stateCookieName}=${stateCookie}; ${verifierCookieName}=${verifierCookie}`);
 
     expect(callback.status).toBe(302);
     expect(callback.headers.location).toBe('http://localhost:3000/auth/callback');

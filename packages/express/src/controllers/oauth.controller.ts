@@ -16,12 +16,13 @@ import {
   clearAuthCookies,
   clearOAuthStateCookie,
   clearOAuthVerifierCookie,
-  OAUTH_CODE_VERIFIER_COOKIE,
-  OAUTH_STATE_COOKIE,
+  oauthStateCookieName,
+  oauthVerifierCookieName,
   setAuthCookies,
   setOAuthStateCookie,
   setOAuthVerifierCookie
 } from '../helpers/cookie.helper.js';
+import { rotateCsrfToken } from '../middleware/csrf.middleware.js';
 import {
   buildGitHubAuthorizationUrl,
   buildGoogleAuthorizationUrl,
@@ -118,9 +119,9 @@ export const createOAuthController = (
   const callback =
     (provider: CredOAuthProvider): RequestHandler =>
     async (req, res) => {
-      const cookieState = readCookie(req, OAUTH_STATE_COOKIE);
+      const cookieState = readCookie(req, oauthStateCookieName(config));
       const queryState = readQueryString(req.query.state);
-      const codeVerifier = readCookie(req, OAUTH_CODE_VERIFIER_COOKIE);
+      const codeVerifier = readCookie(req, oauthVerifierCookieName(config));
 
       const isLinkFlow = cookieState !== undefined && isOAuthLinkState(cookieState);
       const failureRedirect = (reason: string): string =>
@@ -206,6 +207,7 @@ export const createOAuthController = (
         // Linking advances tokenVersion and revokes refresh tokens, so the
         // browser must sign in again with a fresh session.
         clearAuthCookies(res, config);
+        rotateCsrfToken(res, config);
         res.redirect(`${config.clientUrl}/login?linked=${provider}`);
         return;
       }
@@ -242,6 +244,7 @@ export const createOAuthController = (
         );
 
         setAuthCookies(res, result, config);
+        rotateCsrfToken(res, config);
 
         res.redirect(`${config.clientUrl}/auth/callback`);
       } catch (error) {

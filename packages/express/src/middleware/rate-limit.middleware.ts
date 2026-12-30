@@ -1,4 +1,4 @@
-import rateLimit, { type RateLimitRequestHandler } from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator, type RateLimitRequestHandler } from 'express-rate-limit';
 import type { CredRateLimitRule, CredRateLimits, ResolvedCredHealthConfig } from '../config.js';
 import type { CredRateLimitStoreFactory } from '../config.js';
 import { recordSecurityAudit, type SecurityAuditDeps } from '../helpers/security-audit.helper.js';
@@ -7,33 +7,55 @@ export type CredRateLimiters = {
   [K in keyof CredRateLimits]: RateLimitRequestHandler;
 };
 
-const createLimiter = (
+/**
+ * Builds a single rate limiter suitable for a host-owned route. Supply a unique
+ * `keyPrefix` when sharing a store backend so counters cannot collide.
+ */
+export const createRateLimiter = (
   rule: CredRateLimitRule,
-  storeFactory?: CredRateLimitStoreFactory,
-  keyPrefix?: string,
-  auditDeps?: SecurityAuditDeps
-): RateLimitRequestHandler =>
-  rateLimit({
+  options: {
+    keyPrefix?: string;
+    storeFactory?: CredRateLimitStoreFactory;
+    auditDeps?: SecurityAuditDeps;
+  } = {}
+): RateLimitRequestHandler => {
+  const keyPrefix = options.keyPrefix ?? rule.message;
+
+  return rateLimit({
     windowMs: rule.windowMs,
     limit: rule.max,
     message: rule.message,
     standardHeaders: true,
     legacyHeaders: false,
-    ...(storeFactory === undefined ? {} : { store: storeFactory(keyPrefix ?? rule.message) }),
-    ...(auditDeps === undefined
+    keyGenerator: (req) => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? 'unknown'),
+    ...(options.storeFactory === undefined ? {} : { store: options.storeFactory(keyPrefix) }),
+    ...(options.auditDeps === undefined
       ? {}
       : {
-          handler: (req, res, _next, options) => {
-            recordSecurityAudit(req, auditDeps, 'rate_limit_blocked', {
+          handler: (req, res, _next, rateLimitOptions) => {
+            recordSecurityAudit(req, options.auditDeps!, 'rate_limit_blocked', {
               reason: rule.message,
               method: req.method,
               path: req.path
             });
             // The shipped API returns a plain-text 429 body, not the JSON
             // envelope, so preserve that contract while still auditing.
-            res.status(options.statusCode).send(options.message);
+            res.status(rateLimitOptions.statusCode).send(rateLimitOptions.message);
           }
         })
+  });
+};
+
+const createLimiter = (
+  rule: CredRateLimitRule,
+  storeFactory?: CredRateLimitStoreFactory,
+  keyPrefix?: string,
+  auditDeps?: SecurityAuditDeps
+): RateLimitRequestHandler =>
+  createRateLimiter(rule, {
+    ...(keyPrefix === undefined ? {} : { keyPrefix }),
+    ...(storeFactory === undefined ? {} : { storeFactory }),
+    ...(auditDeps === undefined ? {} : { auditDeps })
   });
 
 /**

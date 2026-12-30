@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCredConfig, type CredExpressConfig } from '../config.js';
 import { makeDeps, TEST_JWT_SECRET } from './fakes.js';
 
@@ -31,11 +31,13 @@ describe('resolveCredConfig', () => {
     expect(config.cookies).toEqual({
       accessTokenName: 'token',
       refreshTokenName: 'refreshToken',
+      csrfTokenName: 'csrfToken',
       secure: false,
       sameSite: 'strict',
       accessTokenPath: '/api',
       accessTokenMaxAgeMs: 15 * 60 * 1000,
       refreshTokenMaxAgeMs: 7 * 24 * 60 * 60 * 1000,
+      csrfTokenMaxAgeMs: 2 * 60 * 60 * 1000,
       cookieEncryptionKey: undefined,
       cookieKeyVersion: 1,
       cookiePreviousEncryptionKeys: {}
@@ -321,5 +323,184 @@ describe('resolveCredConfig', () => {
     );
     expect(() => resolveCredConfig(makeConfig({ jwtSecret: 'short' }))).toThrow(/jwtSecret/);
     expect(() => resolveCredConfig(makeConfig({ clientUrl: 'not-a-url' }))).toThrow(/clientUrl/);
+  });
+
+  it('validates and exposes trustProxy settings', () => {
+    expect(resolveCredConfig(makeConfig()).trustProxy).toBeUndefined();
+
+    for (const value of [true, false, 0, 2, 'loopback']) {
+      expect(resolveCredConfig(makeConfig({ trustProxy: value })).trustProxy).toBe(value);
+    }
+
+    expect(() => resolveCredConfig(makeConfig({ trustProxy: -1 }))).toThrow(
+      /non-negative integer hop count/
+    );
+    expect(() => resolveCredConfig(makeConfig({ trustProxy: 1.5 }))).toThrow(
+      /non-negative integer hop count/
+    );
+    expect(() => resolveCredConfig(makeConfig({ trustProxy: '  ' }))).toThrow(
+      /must not be an empty string/
+    );
+    expect(() => resolveCredConfig(makeConfig({ trustProxy: {} as never }))).toThrow(
+      /must be a boolean, number, or string/
+    );
+  });
+
+  it('enforces __Host- cookie constraints', () => {
+    expect(() =>
+      resolveCredConfig(makeConfig({ cookies: { secure: false, accessTokenName: '__Host-token' } }))
+    ).toThrow(/__Host-.*require "cookies\.secure": true/);
+    expect(() =>
+      resolveCredConfig(makeConfig({ cookies: { secure: true, domain: '.example.com' } }))
+    ).toThrow(/__Host-.*cannot be combined with "cookies\.domain"/);
+    expect(() =>
+      resolveCredConfig(makeConfig({ cookies: { secure: true, accessTokenPath: '/api' } }))
+    ).toThrow(/__Host-.*"cookies\.accessTokenPath" to be "\/"/);
+  });
+
+  it('allows email-less deployments only when verification is disabled', () => {
+    expect(() => resolveCredConfig(makeConfig({ email: false }))).toThrow(
+      /"email" is required when "core\.requireEmailVerification" is true/
+    );
+    expect(() => resolveCredConfig(makeConfig({ email: null }))).toThrow(
+      /"email" is required when "core\.requireEmailVerification" is true/
+    );
+    expect(
+      resolveCredConfig(makeConfig({ email: false, core: { requireEmailVerification: false } }))
+        .email
+    ).toEqual({ kind: 'none' });
+
+    const { email: _email, ...withoutEmail } = makeConfig({
+      core: { requireEmailVerification: false }
+    });
+    expect(resolveCredConfig(withoutEmail).email).toEqual({ kind: 'none' });
+  });
+});
+
+describe('production configuration', () => {
+  const makeProductionConfig = (
+    overrides: Partial<CredExpressConfig> = {},
+    logger = { error: () => {} }
+  ): CredExpressConfig => {
+    const fakes = makeDeps();
+    return {
+      database: {
+        user: fakes.users,
+        refreshToken: fakes.tokens,
+        audit: fakes.audit
+      },
+      email: {
+        EMAIL_FROM: 'no-reply@example.com',
+        BACKEND_URL: 'https://api.example.com'
+      },
+      jwtSecret: TEST_JWT_SECRET,
+      clientUrl: 'https://app.example.com',
+      backendUrl: 'https://api.example.com',
+      rateLimitStoreFactory: () => ({}) as never,
+      logger,
+      ...overrides
+    };
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('defaults to secure __Host- cookies and requires shared rate-limit storage', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const config = resolveCredConfig(makeProductionConfig());
+
+    expect(config.cookies.secure).toBe(true);
+    expect(config.cookies.accessTokenName).toBe('__Host-token');
+    expect(config.cookies.refreshTokenName).toBe('__Host-refreshToken');
+    expect(config.cookies.csrfTokenName).toBe('__Host-csrfToken');
+    expect(config.cookies.accessTokenPath).toBe('/');
+
+    expect(() =>
+      resolveCredConfig(makeProductionConfig({ rateLimitStoreFactory: undefined }))
+    ).toThrow(/"rateLimitStoreFactory" is required in production/);
+
+    const memoryConfig = resolveCredConfig(
+      makeProductionConfig({
+        rateLimitStoreFactory: undefined,
+        dangerouslyAllowMemoryRateLimit: true
+      })
+    );
+    expect(memoryConfig.rateLimitStoreFactory).toBeUndefined();
+  });
+
+  it('requires HTTPS URLs in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+
+    expect(() =>
+      resolveCredConfig(makeProductionConfig({ clientUrl: 'http://app.example.com' }))
+    ).toThrow(/"clientUrl" must use https in production/);
+    expect(() =>
+      resolveCredConfig(makeProductionConfig({ backendUrl: 'http://api.example.com' }))
+    ).toThrow(/"backendUrl" must use https in production/);
+    expect(() =>
+      resolveCredConfig(
+        makeProductionConfig({
+          core: { passwordResetPageUrl: 'http://app.example.com/reset-password' }
+        })
+      )
+    ).toThrow(/"core\.passwordResetPageUrl" must use https in production/);
+    expect(() =>
+      resolveCredConfig(
+        makeProductionConfig({
+          email: {
+            EMAIL_FROM: 'no-reply@example.com',
+            BACKEND_URL: 'http://api.example.com'
+          }
+        })
+      )
+    ).toThrow(/"email\.BACKEND_URL" must use https in production/);
+  });
+
+  it('requires secure cookies in production unless explicitly overridden', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+
+    expect(() => resolveCredConfig(makeProductionConfig({ cookies: { secure: false } }))).toThrow(
+      /"cookies\.secure" must be true in production/
+    );
+
+    const config = resolveCredConfig(
+      makeProductionConfig({
+        cookies: { secure: false },
+        dangerouslyAllowInsecureCookies: true
+      })
+    );
+    expect(config.cookies.secure).toBe(false);
+    expect(config.cookies.accessTokenName).toBe('token');
+  });
+
+  it('rejects parent-domain cookies in production unless explicitly allowed', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const legacyCookies = {
+      accessTokenName: 'token',
+      refreshTokenName: 'refreshToken',
+      csrfTokenName: 'csrfToken',
+      domain: '.example.com'
+    };
+
+    expect(() => resolveCredConfig(makeProductionConfig({ cookies: legacyCookies }))).toThrow(
+      /"cookies\.domain" is not allowed in production/
+    );
+
+    const logger = { error: vi.fn() };
+    const config = resolveCredConfig(
+      makeProductionConfig(
+        {
+          cookies: legacyCookies,
+          dangerouslyAllowParentDomainCookies: true
+        },
+        logger
+      )
+    );
+
+    expect(config.cookies.domain).toBe('.example.com');
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('parent-domain cookies are enabled in production')
+    );
   });
 });

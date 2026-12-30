@@ -14,7 +14,12 @@ semantics that TypeScript cannot verify:
 - native duplicate-key errors must be translated to core's
   `DuplicateKeyError` for `username`, `email`, `token`, and `lookupId`;
 - `deleteMany` must reject empty (or all-`undefined`) filters without deleting
-  data;
+  data unless `allowEmptyFilter: true` is passed;
+- empty `findOne`/`findOneAndUpdate` filters must fail closed unless
+  `allowEmptyFilter: true` is passed;
+- sensitive user fields (`password`, verification/reset tokens) and refresh-token
+  hashes must be omitted by default and returned only with
+  `includeSensitive: true`;
 - concurrent claims of the same refresh token (`consumed: false`) must have
   exactly one winner.
 
@@ -105,7 +110,10 @@ User adapter:
 - duplicate `username`/`email` translation on create, update, and
   `findOneAndUpdate`;
 - concurrent atomic compare-and-set via `findOneAndUpdate`;
-- `$gt`, `$gte`, `$lt`, `$lte`, and `$ne` query operators.
+- `$gt`, `$gte`, `$lt`, `$lte`, and `$ne` query operators;
+- sensitive fields omitted by default and returned with `includeSensitive:
+  true`;
+- empty filters rejected by default and accepted with `allowEmptyFilter: true`.
 
 Refresh-token adapter:
 
@@ -115,7 +123,11 @@ Refresh-token adapter:
   `findOneAndUpdate`;
 - concurrent replay rejection (exactly one winner claiming `consumed: false`);
 - selective `deleteMany` by family and user;
-- empty and all-`undefined` `deleteMany` filters reject without deleting data.
+- empty and all-`undefined` `deleteMany` filters reject without deleting data,
+  while `allowEmptyFilter: true` opts in;
+- token hashes omitted by default and returned with `includeSensitive: true`;
+- empty `findOne`/`findOneAndUpdate` filters fail closed and honor
+  `allowEmptyFilter: true`.
 
 ## Notes
 

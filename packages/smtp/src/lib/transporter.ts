@@ -6,18 +6,18 @@ export const SMTP_DEFAULTS = {
   port: 587,
   maxConnections: 5,
   maxMessages: 100,
-  connectionTimeout: 10_000,
-  greetingTimeout: 10_000,
-  socketTimeout: 30_000,
+  connectionTimeout: 5_000,
+  greetingTimeout: 5_000,
+  socketTimeout: 15_000,
   tlsMinVersion: 'TLSv1.2'
 } as const;
 
 export type smtpTimeouts = {
-  /** Milliseconds allowed to establish the TCP connection. Defaults to 10s. */
+  /** Milliseconds allowed to establish the TCP connection. Defaults to 5s. */
   connection?: number;
-  /** Milliseconds allowed for the server greeting. Defaults to 10s. */
+  /** Milliseconds allowed for the server greeting. Defaults to 5s. */
   greeting?: number;
-  /** Milliseconds of socket inactivity tolerated. Defaults to 30s. */
+  /** Milliseconds of socket inactivity tolerated. Defaults to 15s. */
   socket?: number;
 };
 

@@ -1,10 +1,12 @@
 import {
   DuplicateKeyError,
   REQUIRED_ADAPTER_CAPABILITIES,
+  type AdapterReadOptions,
   type RefreshToken,
   type RefreshTokenDatabaseAdapter
 } from '@cred-kit/core';
 import type { Model } from 'mongoose';
+import { assertNonEmptyFilter, toSafeMongoFilter } from '../helpers/database.helper.js';
 
 /**
  * The concrete document type depends on the schema supplied by the host
@@ -19,6 +21,9 @@ interface MongoErrorLike {
   keyValue?: Record<string, unknown>;
 }
 
+const SENSITIVE_TOKEN_FIELDS = ['token', 'successorToken'] as const;
+const sensitiveSelect = SENSITIVE_TOKEN_FIELDS.map((field) => `+${field}`).join(' ');
+
 const toPlainObject = (value: unknown): Record<string, unknown> => {
   if (value === null || typeof value !== 'object') {
     throw new TypeError('Expected a Mongoose document or a plain object');
@@ -30,10 +35,16 @@ const toPlainObject = (value: unknown): Record<string, unknown> => {
     : (value as Record<string, unknown>);
 };
 
-const toRefreshToken = (value: unknown): RefreshToken => {
+const toRefreshToken = (value: unknown, includeSensitive = false): RefreshToken => {
   // `_id` and `__v` are storage internals; the core contract exposes plain
   // objects without them (the random `lookupId` identifies the record).
   const { _id: _documentId, __v: _version, user, ...rest } = toPlainObject(value);
+
+  if (!includeSensitive) {
+    for (const field of SENSITIVE_TOKEN_FIELDS) {
+      delete rest[field];
+    }
+  }
 
   return {
     ...rest,
@@ -43,41 +54,45 @@ const toRefreshToken = (value: unknown): RefreshToken => {
   } as RefreshToken;
 };
 
-const toRefreshTokenOrNull = (value: unknown): RefreshToken | null =>
-  value === null || value === undefined ? null : toRefreshToken(value);
+const toRefreshTokenOrNull = (value: unknown, includeSensitive = false): RefreshToken | null =>
+  value === null || value === undefined ? null : toRefreshToken(value, includeSensitive);
 
-const omitUndefined = (input: object): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
-
-/**
- * Translate a storage-neutral refresh-token filter into a Mongo query.
- *
- * An empty result is intentional: Mongo treats `{}` as "match any document",
- * which keeps `findOne` and conditional updates consistent with the driver.
- * `deleteMany` adds an explicit guard because an unbounded delete is
- * destructive.
- */
-const buildTokenFilter = (filter: Partial<RefreshToken>): Record<string, unknown> =>
-  omitUndefined(filter);
+const applyTokenSelect = <T extends { select: (fields: string) => T }>(
+  query: T,
+  options: AdapterReadOptions | undefined
+): T => (options?.includeSensitive === true ? query.select(sensitiveSelect) : query);
 
 /**
- * `id` and the timestamp columns are managed by the database. Strip them so a
- * caller cannot reassign document identity or immutable timestamp fields.
+ * Fields a caller may write through the storage adapter. Copying only these
+ * keys keeps writes strict even if a host schema is later relaxed.
  */
-const buildTokenUpdate = (updates: Partial<RefreshToken>): Record<string, unknown> => {
-  const {
-    id: _id,
-    createdAt: _createdAt,
-    updatedAt: _updatedAt,
-    ...rest
-  } = updates as Partial<RefreshToken> & {
-    id?: string;
-    createdAt?: Date;
-    updatedAt?: Date;
-  };
+const REFRESH_TOKEN_WRITABLE_FIELDS = [
+  'lookupId',
+  'user',
+  'family',
+  'token',
+  'expiresAt',
+  'consumed',
+  'tokenVersion',
+  'rotatedAt',
+  'successorToken'
+] as const;
 
-  return omitUndefined(rest);
+const pickTokenWritableFields = (input: Record<string, unknown>): Record<string, unknown> => {
+  const picked: Record<string, unknown> = {};
+  for (const field of REFRESH_TOKEN_WRITABLE_FIELDS) {
+    if (input[field] !== undefined) {
+      picked[field] = input[field];
+    }
+  }
+  return picked;
 };
+
+const buildTokenFilter = (filter: Partial<RefreshToken>): Record<string, unknown> =>
+  toSafeMongoFilter(filter);
+
+const buildTokenUpdate = (updates: Partial<RefreshToken>): Record<string, unknown> =>
+  pickTokenWritableFields(updates as unknown as Record<string, unknown>);
 
 const isDuplicateKeyError = (error: unknown): error is MongoErrorLike =>
   typeof error === 'object' && error !== null && (error as MongoErrorLike).code === 11000;
@@ -97,21 +112,22 @@ export const createRefreshTokenAdapter = (
 ): RefreshTokenDatabaseAdapter => {
   return {
     capabilities: REQUIRED_ADAPTER_CAPABILITIES,
-    findOne: async (filter) => {
-      const document = await RefreshTokenModel.findOne(buildTokenFilter(filter))
-        .setOptions({ strictQuery: false })
+    findOne: async (filter, options) => {
+      const query = buildTokenFilter(filter);
+      assertNonEmptyFilter(query, options, 'refreshToken.findOne');
+
+      const document = await applyTokenSelect(RefreshTokenModel.findOne(query), options)
         .lean()
         .exec();
 
-      return toRefreshTokenOrNull(document);
+      return toRefreshTokenOrNull(document, options?.includeSensitive === true);
     },
 
     create: async (token) => {
       try {
-        // Token lookup fields are part of the core contract. Writing
-        // with `strict: false` keeps older host schemas that predate
-        // them working without dropping the values.
-        const document = new RefreshTokenModel(token, undefined, { strict: false });
+        const document = new RefreshTokenModel(
+          pickTokenWritableFields(token as unknown as Record<string, unknown>)
+        );
         const saved = await document.save();
         return toRefreshToken(saved);
       } catch (error) {
@@ -132,7 +148,7 @@ export const createRefreshTokenAdapter = (
         const document = await RefreshTokenModel.findByIdAndUpdate(
           id,
           { $set: buildTokenUpdate(updates) },
-          { returnDocument: 'after', runValidators: true, strict: false }
+          { returnDocument: 'after', runValidators: true }
         )
           .lean()
           .exec();
@@ -150,25 +166,26 @@ export const createRefreshTokenAdapter = (
       }
     },
 
-    findOneAndUpdate: async (condition, updation) => {
+    findOneAndUpdate: async (condition, updation, options) => {
       // Atomic compare-and-set: only the caller that matches the
       // condition receives the document, which is what makes refresh
       // token rotation and reuse detection race-free.
+      const query = buildTokenFilter(condition);
+      assertNonEmptyFilter(query, options, 'refreshToken.findOneAndUpdate');
+
       try {
-        const document = await RefreshTokenModel.findOneAndUpdate(
-          buildTokenFilter(condition),
-          { $set: buildTokenUpdate(updation) },
-          {
-            returnDocument: 'after',
-            runValidators: true,
-            strict: false,
-            strictQuery: false
-          }
+        const document = await applyTokenSelect(
+          RefreshTokenModel.findOneAndUpdate(
+            query,
+            { $set: buildTokenUpdate(updation) },
+            { returnDocument: 'after', runValidators: true }
+          ),
+          options
         )
           .lean()
           .exec();
 
-        return toRefreshTokenOrNull(document);
+        return toRefreshTokenOrNull(document, options?.includeSensitive === true);
       } catch (error) {
         if (isDuplicateKeyError(error)) {
           throw new DuplicateKeyError(duplicateKeyField(error));
@@ -178,15 +195,9 @@ export const createRefreshTokenAdapter = (
       }
     },
 
-    deleteMany: async (filter) => {
+    deleteMany: async (filter, options) => {
       const query = buildTokenFilter(filter);
-
-      // Deleting without a filter would wipe every refresh token, so the
-      // adapter refuses the unbounded form while reads and conditional
-      // updates keep Mongo's match-any semantics.
-      if (Object.keys(query).length === 0) {
-        throw new Error('deleteMany requires at least one filter field');
-      }
+      assertNonEmptyFilter(query, options, 'refreshToken.deleteMany');
 
       await RefreshTokenModel.deleteMany(query).exec();
     }

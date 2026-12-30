@@ -2,10 +2,16 @@ import type { EmailAdapter } from '@cred-kit/core';
 import { createEmailAdapter, type EmailSender } from './helpers/email.helper.js';
 import { getTransporter, smtpSend, type smtpOptions } from './lib/transporter.js';
 import { createResendSender, type resendOptions } from './lib/resend.js';
+import {
+  createEmailSendGuard,
+  type EmailCircuitBreakerOptions,
+  type EmailSendGuardOptions
+} from './lib/reliability.js';
 
 export type { smtpOptions, smtpTimeouts } from './lib/transporter.js';
 export type { resendOptions, ResendSender } from './lib/resend.js';
 export type { FetchLike, HttpClient, RetryOptions } from './lib/http.js';
+export type { EmailCircuitBreakerOptions, EmailSendGuardOptions };
 export type { EmailSendOptions, NewLoginDetails } from '@cred-kit/core';
 export { EmailApiError } from './lib/http.js';
 export type { EmailSender, OutboundEmail } from './helpers/email.helper.js';
@@ -46,6 +52,12 @@ export type emailServiceOptions = smtpOptions &
      * from starting.
      */
     verifyOnStart?: boolean;
+    /** Maximum concurrent provider sends before new sends queue. Defaults to 5. */
+    maxConcurrentSends?: number;
+    /** Maximum queued sends waiting for a provider slot. Defaults to 50. */
+    maxQueuedSends?: number;
+    /** Fail fast for a cooldown period after repeated provider failures. */
+    circuitBreaker?: EmailCircuitBreakerOptions;
   };
 
 export interface EmailService {
@@ -125,6 +137,12 @@ export async function emailService(options: emailServiceOptions): Promise<EmailS
     verifyOnStart = false
   } = options;
 
+  const sendGuard = createEmailSendGuard({
+    maxConcurrentSends: options.maxConcurrentSends,
+    maxQueuedSends: options.maxQueuedSends,
+    circuitBreaker: options.circuitBreaker
+  });
+
   let send: EmailSender;
   let verify: () => Promise<void>;
   let close: () => void;
@@ -152,7 +170,9 @@ export async function emailService(options: emailServiceOptions): Promise<EmailS
     };
   }
 
-  const EMAIL = createEmailAdapter(send, {
+  const guardedSend: EmailSender = (message) => sendGuard.run(() => send(message));
+
+  const EMAIL = createEmailAdapter(guardedSend, {
     EMAIL_FROM,
     BACKEND_URL,
     authPathPrefix,

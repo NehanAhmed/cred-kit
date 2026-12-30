@@ -12,6 +12,8 @@ import {
   UserDatabaseAdapter
 } from '../types/deps.types.js';
 import {
+  decryptStoredSecret,
+  encryptStoredSecret,
   generateAccessToken,
   generateRefreshTokenData,
   generateToken,
@@ -44,6 +46,30 @@ const emailOptions = (
   operation: string
 ): EmailSendOptions | undefined =>
   requestId ? { idempotencyKey: `${requestId}:${operation}` } : undefined;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const requireObject = (value: unknown): Record<string, unknown> => {
+  if (!isRecord(value)) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  return value;
+};
+
+const isEmailShaped = (value: string): boolean => {
+  return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+};
+
+const isRefreshRotationGrace = (
+  candidate: { rotatedAt?: Date | null },
+  graceMs: number,
+  now: Date
+): boolean => {
+  if (graceMs <= 0 || !(candidate.rotatedAt instanceof Date)) return false;
+  const elapsed = now.getTime() - candidate.rotatedAt.getTime();
+  return elapsed >= 0 && elapsed <= graceMs;
+};
 
 const getDummyPasswordHash = async (rounds: number): Promise<string> => {
   let hash = dummyHashCache.get(rounds);
@@ -79,7 +105,7 @@ export async function register(
   input: RegisterRequest,
   deps: {
     userDatabase: UserDatabaseAdapter;
-    email: EmailAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
     logger?: AuditErrorLogger;
   },
@@ -87,25 +113,52 @@ export async function register(
   config: Partial<CredConfig> = {}
 ): Promise<void> {
   const cfg = resolveConfig(config);
+  if (!cfg.localAuthEnabled) {
+    throw new AuthError('LOCAL_AUTH_DISABLED', 'Local authentication is disabled', 403);
+  }
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
-  const { email: rawEmail, password: rawPassword, bio, phoneNumber, gender } = input;
-  const email = rawEmail.trim().toLowerCase();
-  const username = normalizeUsername(input.username);
+  const body = requireObject(input);
+  const rawEmail = body.email;
+  const rawUsername = body.username;
+  const rawPassword = body.password;
+  const bio = body.bio;
+  const phoneNumber = body.phoneNumber;
+  const gender = body.gender;
   const now = new Date();
 
+  if (typeof rawUsername !== 'string') {
+    audit({
+      action: 'register',
+      status: 'failure',
+      metadata: { reason: 'Username is invalid or reserved', usernameHash: hashAuditIdentifier('') }
+    });
+    throw new AuthError('INVALID_USERNAME', 'Username is not allowed', 400);
+  }
+  const username = normalizeUsername(rawUsername);
   if (!isValidUsername(username)) {
     audit({
       action: 'register',
       status: 'failure',
       metadata: {
         reason: 'Username is invalid or reserved',
-        usernameHash: hashAuditIdentifier(input.username ?? '')
+        usernameHash: hashAuditIdentifier(rawUsername)
       }
     });
     throw new AuthError('INVALID_USERNAME', 'Username is not allowed', 400);
   }
 
+  if (typeof rawEmail !== 'string') {
+    throw new AuthError('INVALID_EMAIL', 'A valid email address is required', 400);
+  }
+  const email = rawEmail.trim().toLowerCase();
+  if (!isEmailShaped(email)) {
+    throw new AuthError('INVALID_EMAIL', 'A valid email address is required', 400);
+  }
+
+  if (typeof rawPassword !== 'string') {
+    throw new AuthError('INVALID_PASSWORD', 'Password is required', 400);
+  }
   const password = normalizePassword(rawPassword);
   const passwordIssue = validatePasswordPolicy(password);
   if (passwordIssue) {
@@ -115,6 +168,15 @@ export async function register(
       metadata: { reason: 'Password does not meet policy' }
     });
     throw new AuthError('INVALID_PASSWORD', passwordIssue, 400);
+  }
+  if (bio !== undefined && (typeof bio !== 'string' || bio.length > 200)) {
+    throw new AuthError('INVALID_PROFILE', 'Invalid bio', 400);
+  }
+  if (phoneNumber !== undefined && (typeof phoneNumber !== 'string' || phoneNumber.length > 32)) {
+    throw new AuthError('INVALID_PROFILE', 'Invalid phone number', 400);
+  }
+  if (gender !== undefined && gender !== 'male' && gender !== 'female' && gender !== 'other') {
+    throw new AuthError('INVALID_PROFILE', 'Invalid gender', 400);
   }
 
   const duplicateMetadata = {
@@ -139,15 +201,50 @@ export async function register(
     (!byEmail || byEmail.id === existing.id) &&
     (!byUsername || byUsername.id === existing.id);
 
-  if ((byUsername || byEmail) && !reclaimable) {
-    audit({ action: 'register', status: 'failure', metadata: duplicateMetadata });
-    throw new AuthError('USER_EXISTS', 'User already exists', 400);
-  }
-
+  // Perform comparable hashing work even for duplicate/unknown paths so the
+  // response timing does not reveal whether the email/username exists.
   const hashedPassword = await bcrypt.hash(password, cfg.passwordHashRounds);
   const { rawToken, hashedToken, lookupId } = await generateToken(32, config);
   const verificationTokenExpires = new Date(now.getTime() + cfg.verificationTokenTtlMs);
   const unverifiedExpiresAt = new Date(now.getTime() + cfg.unverifiedAccountTtlMs);
+
+  const notifyExisting = (): void => {
+    audit({ action: 'register', status: 'failure', metadata: duplicateMetadata });
+    if (deps.email?.sendAccountExists) {
+      sendBestEffort(
+        deps.email.sendAccountExists(email, emailOptions(context.requestId, 'account-exists')),
+        deps.logger,
+        'Account-exists notification error:',
+        context.requestId
+      );
+    }
+  };
+
+  if ((byUsername || byEmail) && !reclaimable) {
+    notifyExisting();
+    return;
+  }
+
+  const requireVerification = cfg.requireEmailVerification;
+  const verificationFields = requireVerification
+    ? {
+        verificationToken: hashedToken,
+        verificationTokenExpires,
+        verificationTokenLookup: lookupId,
+        verificationSentAt: now,
+        verificationSendCount: 1,
+        verificationSendWindowAt: now,
+        unverifiedExpiresAt
+      }
+    : {
+        verificationToken: null,
+        verificationTokenExpires: null,
+        verificationTokenLookup: null,
+        verificationSentAt: null,
+        verificationSendCount: 0,
+        verificationSendWindowAt: null,
+        unverifiedExpiresAt: null
+      };
 
   let user: User;
   try {
@@ -174,14 +271,8 @@ export async function register(
           googleId: undefined,
           githubId: undefined,
           avatar: null,
-          isVerified: false,
-          verificationToken: hashedToken,
-          verificationTokenExpires,
-          verificationTokenLookup: lookupId,
-          verificationSentAt: now,
-          verificationSendCount: 1,
-          verificationSendWindowAt: now,
-          unverifiedExpiresAt,
+          isVerified: !requireVerification,
+          ...verificationFields,
           resetPasswordToken: null,
           resetPasswordExpires: null,
           resetPasswordTokenLookup: null,
@@ -194,7 +285,8 @@ export async function register(
         }
       );
       if (!reclaimed) {
-        throw new AuthError('USER_EXISTS', 'User already exists', 400);
+        notifyExisting();
+        return;
       }
       user = reclaimed;
     } else {
@@ -208,13 +300,8 @@ export async function register(
         bio,
         phoneNumber,
         gender,
-        verificationToken: hashedToken,
-        verificationTokenExpires,
-        verificationTokenLookup: lookupId,
-        verificationSentAt: now,
-        verificationSendCount: 1,
-        verificationSendWindowAt: now,
-        unverifiedExpiresAt,
+        isVerified: !requireVerification,
+        ...verificationFields,
         tokenVersion: 0
       });
     }
@@ -223,8 +310,8 @@ export async function register(
       error instanceof DuplicateKeyError ||
       (error instanceof AuthError && error.code === 'USER_EXISTS')
     ) {
-      audit({ action: 'register', status: 'failure', metadata: duplicateMetadata });
-      throw new AuthError('USER_EXISTS', 'User already exists', 400);
+      notifyExisting();
+      return;
     }
     throw error;
   }
@@ -233,41 +320,43 @@ export async function register(
     throw new AuthError('USER_CREATION_FAILED', 'Failed to create user', 500);
   }
 
-  try {
-    await deps.email.sendEmailVerification(
-      user.email,
-      rawToken,
-      emailOptions(context.requestId, 'verification')
-    );
-  } catch {
-    // Keep the pending account: it can be retried through resend-verification
-    // and will expire automatically if it is never verified. Clearing the send
-    // timestamp/count lets the user request an immediate resend after an outage.
-    await deps.userDatabase
-      .update(user.id, {
-        verificationSentAt: null,
-        verificationSendCount: 0,
-        verificationSendWindowAt: null
-      })
-      .catch(() => {});
-    audit({
-      user: user.id,
-      action: 'register',
-      status: 'failure',
-      metadata: { reason: 'Failed to send verification email', emailHash }
-    });
-    throw new AuthError(
-      'EMAIL_SEND_FAILED',
-      'Failed to send verification email. Please try again.',
-      500
-    );
-  }
-
   audit({
     user: user.id,
     action: 'register',
     status: 'success'
   });
+
+  if (!requireVerification || !deps.email) {
+    return;
+  }
+
+  // Email delivery is off the request path. The pending account remains
+  // recoverable through resend-verification (or expires) if delivery fails.
+  const emailAdapter = deps.email;
+  void Promise.resolve(
+    emailAdapter.sendEmailVerification(
+      user.email,
+      rawToken,
+      emailOptions(context.requestId, 'verification')
+    )
+  ).then(
+    () => {},
+    () => {
+      void deps.userDatabase
+        .update(user.id, {
+          verificationSentAt: null,
+          verificationSendCount: 0,
+          verificationSendWindowAt: null
+        })
+        .catch(() => {});
+      audit({
+        user: user.id,
+        action: 'register',
+        status: 'failure',
+        metadata: { reason: 'Failed to send verification email', emailHash }
+      });
+    }
+  );
 }
 
 export async function verifyEmail(
@@ -281,9 +370,20 @@ export async function verifyEmail(
 ) {
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
+  if (typeof token !== 'string' || token.trim() === '') {
+    audit({
+      action: 'email_verification',
+      status: 'failure',
+      metadata: { reason: 'Invalid or expired token' }
+    });
+    throw new AuthError('INVALID_TOKEN', 'Invalid or expired token', 400);
+  }
   const lookupId = parseTokenLookupId(token);
   const user = lookupId
-    ? await deps.userDatabase.findOne({ verificationTokenLookup: lookupId })
+    ? await deps.userDatabase.findOne(
+        { verificationTokenLookup: lookupId },
+        { includeSensitive: true }
+      )
     : null;
 
   const tokenMatches = user?.verificationToken
@@ -334,7 +434,7 @@ export async function verifyEmail(
   );
 
   if (!updatedUser) {
-    const current = await deps.userDatabase.findOne({ id: user.id });
+    const current = await deps.userDatabase.findOne({ id: user.id }, { includeSensitive: true });
     if (
       current?.isVerified &&
       current.verificationToken &&
@@ -358,7 +458,7 @@ export async function resendVerification(
   input: { email: string },
   deps: {
     userDatabase: UserDatabaseAdapter;
-    email: EmailAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
     logger?: AuditErrorLogger;
   },
@@ -366,9 +466,16 @@ export async function resendVerification(
   config: Partial<CredConfig> = {}
 ): Promise<void> {
   const cfg = resolveConfig(config);
+  if (!cfg.localAuthEnabled) return;
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
+  if (!isRecord(input) || typeof input.email !== 'string' || input.email.trim() === '') {
+    return;
+  }
   const email = input.email.trim().toLowerCase();
+  if (!isEmailShaped(email)) return;
+  if (!deps.email) return;
+  const emailAdapter = deps.email;
   const user = await deps.userDatabase.findOne({ email });
   const now = new Date();
 
@@ -428,28 +535,30 @@ export async function resendVerification(
     return;
   }
 
-  try {
-    await deps.email.sendEmailVerification(
+  void Promise.resolve(
+    emailAdapter.sendEmailVerification(
       rotated.email,
       rawToken,
       emailOptions(context.requestId, 'verification-resend')
-    );
-  } catch {
-    audit({
-      user: rotated.id,
-      action: 'email_verification',
-      status: 'failure',
-      metadata: { reason: 'Failed to resend verification email' }
-    });
-    return;
-  }
-
-  audit({
-    user: rotated.id,
-    action: 'email_verification',
-    status: 'success',
-    metadata: { reason: 'Verification email resent' }
-  });
+    )
+  ).then(
+    () => {
+      audit({
+        user: rotated.id,
+        action: 'email_verification',
+        status: 'success',
+        metadata: { reason: 'Verification email resent' }
+      });
+    },
+    () => {
+      audit({
+        user: rotated.id,
+        action: 'email_verification',
+        status: 'failure',
+        metadata: { reason: 'Failed to resend verification email' }
+      });
+    }
+  );
 }
 
 export async function login(
@@ -465,17 +574,28 @@ export async function login(
   context: AuthContext = {}
 ): Promise<{ accessToken: string; refreshToken: string; user: PublicUser }> {
   const cfg = resolveConfig(config);
+  if (!cfg.localAuthEnabled) {
+    throw new AuthError('LOCAL_AUTH_DISABLED', 'Local authentication is disabled', 403);
+  }
   assertUserAdapterContract(deps.userDatabase);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const audit = createAuditLogger(context, deps);
+  const body = requireObject(input);
+  if (
+    (body.email !== undefined && typeof body.email !== 'string') ||
+    (body.username !== undefined && typeof body.username !== 'string') ||
+    typeof body.password !== 'string'
+  ) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
 
   const username =
-    input.username !== undefined && input.username.trim() !== ''
-      ? normalizeUsername(input.username)
+    body.username !== undefined && body.username.trim() !== ''
+      ? normalizeUsername(body.username)
       : undefined;
   const email =
-    input.email !== undefined && input.email.trim() !== ''
-      ? input.email.trim().toLowerCase()
+    body.email !== undefined && body.email.trim() !== ''
+      ? body.email.trim().toLowerCase()
       : undefined;
 
   let user: User | null = null;
@@ -483,39 +603,55 @@ export async function login(
     // When both identifiers are supplied they must resolve to the same
     // account; an OR lookup could otherwise pick either of two accounts.
     const [byUsername, byEmail] = await Promise.all([
-      deps.userDatabase.findOne({ username }),
-      deps.userDatabase.findOne({ email })
+      deps.userDatabase.findOne({ username }, { includeSensitive: true }),
+      deps.userDatabase.findOne({ email }, { includeSensitive: true })
     ]);
     user = byUsername && byEmail && byUsername.id === byEmail.id ? byUsername : null;
   } else if (username !== undefined) {
-    user = await deps.userDatabase.findOne({ username });
+    user = await deps.userDatabase.findOne({ username }, { includeSensitive: true });
   } else if (email !== undefined) {
-    user = await deps.userDatabase.findOne({ email });
+    user = await deps.userDatabase.findOne({ email }, { includeSensitive: true });
   }
 
   const identifierHash = hashAuditIdentifier(username ?? email ?? '');
   const now = new Date();
-  const lockActive = user !== null && user.lockoutUntil !== null && user.lockoutUntil > now;
   const unverifiedExpired =
+    cfg.requireEmailVerification &&
     user !== null &&
     !user.isVerified &&
     user.unverifiedExpiresAt !== null &&
     user.unverifiedExpiresAt !== undefined &&
     user.unverifiedExpiresAt <= now;
 
-  const password = normalizePassword(input.password);
+  const password = normalizePassword(body.password);
   const passwordTooLong =
     password.length > PASSWORD_MAX_LENGTH ||
     Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_LENGTH;
 
-  // Unknown, locked, expired-unverified, and oversized attempts all take the
-  // same bcrypt cost path and return the same error. Never compare the real
-  // password while locked: that would turn the lockout response into an
-  // online password oracle.
+  // Reset a lapsed lock before reserving the next attempt so an attacker
+  // cannot immediately re-lock the account with a single extra failure.
+  if (user && user.lockoutUntil instanceof Date && user.lockoutUntil <= now) {
+    const reset = await deps.userDatabase.findOneAndUpdate(
+      { id: user.id, lockoutUntil: user.lockoutUntil },
+      { loginAttempts: 0, lockoutUntil: null }
+    );
+    if (reset) {
+      user = reset;
+    }
+  }
+
+  // Reserve the attempt before comparing the password so concurrent requests
+  // cannot all observe a count below the threshold and exceed the budget.
+  const reservedAttempts =
+    user !== null && !unverifiedExpired
+      ? await deps.userDatabase.incrementLoginAttempts(user.id)
+      : 0;
+
+  // Compare against the real hash even while locked: a correct password still
+  // signs in and clears the lock, while a wrong password takes the same cost
+  // path for every account state (no lockout oracle).
   const realHash =
-    user !== null && !lockActive && !unverifiedExpired && !passwordTooLong && user.password
-      ? user.password
-      : null;
+    user !== null && !unverifiedExpired && !passwordTooLong && user.password ? user.password : null;
   const hashToCompare = realHash ?? (await getDummyPasswordHash(cfg.passwordHashRounds));
   const isPasswordValid = !passwordTooLong && (await bcrypt.compare(password, hashToCompare));
 
@@ -528,13 +664,13 @@ export async function login(
     throw new AuthError('INVALID_CREDENTIALS', 'Invalid Credentials', 401);
   }
 
-  if (lockActive || unverifiedExpired) {
+  if (unverifiedExpired) {
     audit({
       user: user.id,
       action: 'login',
       status: 'failure',
       metadata: {
-        reason: lockActive ? 'Account locked' : 'Unverified account expired',
+        reason: 'Unverified account expired',
         identifierHash
       }
     });
@@ -542,21 +678,34 @@ export async function login(
   }
 
   if (!isPasswordValid) {
-    const loginAttempts = await deps.userDatabase.incrementLoginAttempts(user.id);
-    if (loginAttempts >= cfg.lockoutThreshold) {
+    const loginAttempts = reservedAttempts;
+    const lockStillActive = user.lockoutUntil !== null && user.lockoutUntil > now;
+    if (loginAttempts >= cfg.lockoutThreshold && !lockStillActive) {
       const lockoutUntil = new Date(Date.now() + cfg.lockoutDurationMs);
       // Only (re)arm the lock when it is not currently active, so an
       // attacker cannot extend the window indefinitely by continuing to
       // fail. The filter language has no `$or`, so cover both "never
       // locked" and "lock already lapsed" with two conditional writes.
-      const lockSet = await deps.userDatabase.findOneAndUpdate(
+      let lockSet = await deps.userDatabase.findOneAndUpdate(
         { id: user.id, lockoutUntil: null },
         { lockoutUntil }
       );
       if (!lockSet) {
-        await deps.userDatabase.findOneAndUpdate(
+        lockSet = await deps.userDatabase.findOneAndUpdate(
           { id: user.id, lockoutUntil: { $lte: new Date() } },
           { lockoutUntil }
+        );
+      }
+      if (lockSet && deps.email?.sendAccountLocked) {
+        sendBestEffort(
+          deps.email.sendAccountLocked(
+            user.email,
+            { lockoutUntil },
+            emailOptions(context.requestId, 'account-locked')
+          ),
+          deps.logger,
+          'Account lock notification error:',
+          context.requestId
         );
       }
     }
@@ -583,7 +732,7 @@ export async function login(
     );
   }
 
-  if (!user.isVerified) {
+  if (cfg.requireEmailVerification && !user.isVerified) {
     audit({
       user: user.id,
       action: 'login',
@@ -683,15 +832,19 @@ export async function logout(
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const audit = createAuditLogger(context, deps);
   let revokedUserId: string | null = null;
+  const rawToken = typeof context.rawToken === 'string' ? context.rawToken : '';
 
   // Logout is idempotent and needs only the refresh token: an expired access
   // token must not prevent server-side revocation. The whole token family is
   // removed so a concurrent rotation cannot leave a live successor.
-  if (context.rawToken) {
-    const lookupId = parseTokenLookupId(context.rawToken);
+  if (rawToken) {
+    const lookupId = parseTokenLookupId(rawToken);
     if (lookupId) {
-      const stored = await deps.refreshTokenDatabase.findOne({ lookupId });
-      if (stored && (await verifyRawToken(context.rawToken, stored.token))) {
+      const stored = await deps.refreshTokenDatabase.findOne(
+        { lookupId },
+        { includeSensitive: true }
+      );
+      if (stored && (await verifyRawToken(rawToken, stored.token))) {
         await deps.refreshTokenDatabase.deleteMany({
           family: stored.family,
           user: stored.user
@@ -713,15 +866,18 @@ export async function refresh(
   deps: {
     refreshTokenDatabase: RefreshTokenDatabaseAdapter;
     userDatabase: UserDatabaseAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
     logger?: AuditErrorLogger;
   },
   config: { jwtSecret: string } & Partial<CredConfig>
 ): Promise<{ accessToken: string; refreshToken: string }> {
+  const cfg = resolveConfig(config);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
-  if (!context.rawToken) {
+  const rawToken = typeof context?.rawToken === 'string' ? context.rawToken : '';
+  if (!rawToken) {
     audit({
       action: 'token_refresh',
       status: 'failure',
@@ -731,9 +887,11 @@ export async function refresh(
     // missing resource, so it maps to 401 like the legacy API.
     throw new AuthError('MISSING_TOKEN', 'Refresh token not found.', 401);
   }
-  const lookupId = parseTokenLookupId(context.rawToken);
-  const candidate = lookupId ? await deps.refreshTokenDatabase.findOne({ lookupId }) : null;
-  const tokenMatches = candidate ? await verifyRawToken(context.rawToken, candidate.token) : false;
+  const lookupId = parseTokenLookupId(rawToken);
+  const candidate = lookupId
+    ? await deps.refreshTokenDatabase.findOne({ lookupId }, { includeSensitive: true })
+    : null;
+  const tokenMatches = candidate ? await verifyRawToken(rawToken, candidate.token) : false;
 
   if (!lookupId || !candidate || !tokenMatches) {
     audit({
@@ -744,34 +902,121 @@ export async function refresh(
     throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
   }
 
+  const now = new Date();
+  const rtData = await generateRefreshTokenData(config);
+  const encryptedSuccessor = encryptStoredSecret(rtData.rawToken, config.jwtSecret);
+
   const claimed = await deps.refreshTokenDatabase.findOneAndUpdate(
     { lookupId, consumed: false },
-    { consumed: true }
+    { consumed: true, rotatedAt: now, successorToken: encryptedSuccessor }
   );
   if (!claimed) {
-    const existing = await deps.refreshTokenDatabase.findOne({ lookupId });
-    if (existing) {
-      await deps.refreshTokenDatabase.deleteMany({ family: existing.family, user: existing.user });
+    const existing = await deps.refreshTokenDatabase.findOne(
+      { lookupId },
+      { includeSensitive: true }
+    );
+    if (!existing) {
       audit({
-        user: existing.user,
         action: 'token_refresh',
         status: 'failure',
-        metadata: { reason: 'Refresh token reuse detected' }
+        metadata: { reason: 'Invalid or already consumed refresh token' }
       });
-      throw new AuthError(
-        'REFRESH_TOKEN_REUSE_DETECTED',
-        'Refresh token reuse detected. All sessions revoked.',
-        401
+      throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
+    }
+
+    // A just-rotated token replayed inside the grace window (two tabs, a
+    // retried request) returns the same successor idempotently instead of
+    // revoking the whole family. True reuse outside the window is treated as
+    // compromise.
+    const inGrace =
+      isRefreshRotationGrace(existing, cfg.refreshRotationGraceMs, now) &&
+      typeof existing.successorToken === 'string' &&
+      existing.successorToken.length > 0;
+    const storedRawToken = inGrace
+      ? decryptStoredSecret(existing.successorToken!, config.jwtSecret)
+      : null;
+
+    if (storedRawToken) {
+      if (existing.expiresAt < now) {
+        audit({
+          user: existing.user,
+          action: 'token_refresh',
+          status: 'failure',
+          metadata: { reason: 'Refresh token expired' }
+        });
+        throw new AuthError('REFRESH_TOKEN_EXPIRED', 'Refresh token expired.', 401);
+      }
+      const user = await deps.userDatabase.findOne({ id: existing.user });
+      if (!user) {
+        await deps.refreshTokenDatabase
+          .deleteMany({ family: existing.family, user: existing.user })
+          .catch(() => {});
+        audit({
+          action: 'token_refresh',
+          status: 'failure',
+          metadata: { reason: 'User not found' }
+        });
+        throw new AuthError('UNEXPECTED_ERROR_OCCURRED', 'User not found.', 500);
+      }
+      if (!Number.isInteger(existing.tokenVersion) || existing.tokenVersion !== user.tokenVersion) {
+        await deps.refreshTokenDatabase
+          .deleteMany({ family: existing.family, user: existing.user })
+          .catch(() => {});
+        audit({
+          user: user.id,
+          action: 'token_refresh',
+          status: 'failure',
+          metadata: { reason: 'Refresh token session version is no longer valid' }
+        });
+        throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
+      }
+      const graceAccessToken = generateAccessToken(
+        {
+          id: user.id,
+          email: user.email,
+          username: user.username,
+          tokenVersion: user.tokenVersion
+        },
+        config.jwtSecret,
+        config
+      );
+      audit({
+        user: user.id,
+        action: 'token_refresh',
+        status: 'success'
+      });
+      return { accessToken: graceAccessToken, refreshToken: storedRawToken };
+    }
+
+    await deps.refreshTokenDatabase
+      .deleteMany({ family: existing.family, user: existing.user })
+      .catch(() => {});
+    const owner = await deps.userDatabase.findOne({ id: existing.user }).catch(() => null);
+    if (owner && deps.email?.sendSessionRevoked) {
+      sendBestEffort(
+        deps.email.sendSessionRevoked(
+          owner.email,
+          emailOptions(context.requestId, 'session-revoked')
+        ),
+        deps.logger,
+        'Session revocation notification error:',
+        context.requestId
       );
     }
     audit({
+      user: existing.user,
       action: 'token_refresh',
       status: 'failure',
-      metadata: { reason: 'Invalid or already consumed refresh token' }
+      metadata: { reason: 'Refresh token reuse detected' }
     });
-    throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
+    throw new AuthError(
+      'REFRESH_TOKEN_REUSE_DETECTED',
+      'Refresh token reuse detected. All sessions revoked.',
+      401
+    );
   }
-  if (claimed.expiresAt < new Date()) {
+
+  if (claimed.expiresAt < now) {
     audit({
       user: claimed.user,
       action: 'token_refresh',
@@ -806,7 +1051,6 @@ export async function refresh(
     throw new AuthError('REFRESH_TOKEN_NOT_FOUND', 'Invalid token.', 401);
   }
 
-  const rtData = await generateRefreshTokenData(config);
   const successor = await deps.refreshTokenDatabase.create({
     lookupId: rtData.lookupId,
     user: user.id,
@@ -816,14 +1060,17 @@ export async function refresh(
     consumed: false,
     tokenVersion: user.tokenVersion
   });
+  // `successorToken` is encrypted at rest and only needed in the grace path.
   if (!successor) {
+    await deps.refreshTokenDatabase
+      .findOneAndUpdate({ lookupId }, { successorToken: null })
+      .catch(() => {});
     throw new AuthError('REFRESH_TOKEN_CREATION_FAILED', 'Failed to create refresh token', 500);
   }
 
-  // A concurrent replay of the consumed predecessor revokes the whole family.
-  // The successor is issued into that same family, so the revocation deletes it
-  // as well. Re-check the predecessor after issuing the successor to close the
-  // window where a replay removed the family before the successor was written.
+  // Re-check the predecessor after issuing the successor to close the window
+  // where a concurrent logout removed the family before the successor was
+  // written.
   const predecessor = await deps.refreshTokenDatabase.findOne({ lookupId });
   if (!predecessor) {
     await deps.refreshTokenDatabase.delete(rtData.hashedToken).catch(() => {});
@@ -858,7 +1105,7 @@ export async function forgotPassword(
   input: { email: string },
   deps: {
     userDatabase: UserDatabaseAdapter;
-    email: EmailAdapter;
+    email?: EmailAdapter;
     auditDatabase?: AuditDatabaseAdapter;
     logger?: AuditErrorLogger;
   },
@@ -869,8 +1116,8 @@ export async function forgotPassword(
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
   const message = 'If an account exists, a password reset link has been sent';
-  const rawEmail = input.email;
-  if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
+  const rawEmail = isRecord(input) ? input.email : undefined;
+  if (typeof rawEmail !== 'string' || !rawEmail.trim() || !deps.email) {
     return { message };
   }
   const email = rawEmail.trim().toLowerCase();
@@ -1025,8 +1272,17 @@ export async function resetPassword(
   assertUserAdapterContract(deps.userDatabase);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const audit = createAuditLogger(context, deps);
+  const body = requireObject(input);
+  if (typeof body.newPassword !== 'string') {
+    audit({
+      action: 'password_reset',
+      status: 'failure',
+      metadata: { reason: 'Password does not meet policy' }
+    });
+    throw new AuthError('INVALID_PASSWORD', 'Password is required', 400);
+  }
 
-  const newPassword = normalizePassword(input.newPassword);
+  const newPassword = normalizePassword(body.newPassword);
   const passwordIssue = validatePasswordPolicy(newPassword);
   if (passwordIssue) {
     audit({
@@ -1037,12 +1293,16 @@ export async function resetPassword(
     throw new AuthError('INVALID_PASSWORD', passwordIssue, 400);
   }
 
-  const lookupId = parseTokenLookupId(input.token);
+  const rawToken = typeof body.token === 'string' ? body.token : '';
+  const lookupId = rawToken ? parseTokenLookupId(rawToken) : null;
   const user = lookupId
-    ? await deps.userDatabase.findOne({ resetPasswordTokenLookup: lookupId })
+    ? await deps.userDatabase.findOne(
+        { resetPasswordTokenLookup: lookupId },
+        { includeSensitive: true }
+      )
     : null;
   const tokenMatches = user?.resetPasswordToken
-    ? await verifyRawToken(input.token, user.resetPasswordToken)
+    ? await verifyRawToken(rawToken, user.resetPasswordToken)
     : false;
 
   if (

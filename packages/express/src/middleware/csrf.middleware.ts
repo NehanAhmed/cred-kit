@@ -10,9 +10,12 @@ import type { CredLocals } from '../types.js';
 export const CSRF_COOKIE_NAME = 'csrfToken';
 /** Header that must echo the token on state-changing requests. */
 export const CSRF_HEADER_NAME = 'x-csrf-token';
+/** HttpOnly cookie whose value binds the signed CSRF token to this browser session. */
+export const CSRF_BINDING_COOKIE_NAME = 'credCsrfBinding';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-const TOKEN_BYTES = 32;
+const BINDING_BYTES = 24;
+const CSRF_CONTEXT = 'cred-kit:csrf:v1';
 
 /**
  * Requests that create or recover a session run before a CSRF token can be
@@ -27,7 +30,10 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/auth/reset-password'
 ]);
 
-const createToken = (): string => crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+const bindingCookieName = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.csrfTokenName.startsWith('__Host-')
+    ? `__Host-${CSRF_BINDING_COOKIE_NAME}`
+    : CSRF_BINDING_COOKIE_NAME;
 
 const normalizePath = (path: string): string => {
   if (path.length <= 1) return path;
@@ -53,42 +59,117 @@ const tokensMatch = (submitted: unknown, expected: unknown): boolean => {
   );
 };
 
+const signToken = (
+  config: ResolvedCredExpressConfig,
+  bindingId: string,
+  expiresAt: number
+): string =>
+  crypto
+    .createHmac('sha256', config.jwtSecret)
+    .update(`${CSRF_CONTEXT}:${bindingId}:${expiresAt}`)
+    .digest('base64url');
+
+const isValidToken = (
+  token: string,
+  bindingId: string,
+  config: ResolvedCredExpressConfig
+): boolean => {
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+
+  const [tokenBinding, expiresRaw, signature] = parts;
+  if (tokenBinding !== bindingId) return false;
+  if (!/^\d+$/.test(expiresRaw)) return false;
+
+  const expiresAt = Number(expiresRaw);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+
+  const expected = signToken(config, tokenBinding, expiresAt);
+  return tokensMatch(signature, expected);
+};
+
 const csrfCookieOptions = (config: ResolvedCredExpressConfig): CookieOptions => ({
   // Browser clients must read the token to echo it in the header.
   httpOnly: false,
   secure: config.cookies.secure,
   sameSite: config.cookies.sameSite,
   path: '/',
-  maxAge: config.cookies.refreshTokenMaxAgeMs,
-  ...(config.cookies.domain === undefined ? {} : { domain: config.cookies.domain })
+  maxAge: config.cookies.csrfTokenMaxAgeMs
 });
 
+const csrfBindingCookieOptions = (config: ResolvedCredExpressConfig): CookieOptions => ({
+  httpOnly: true,
+  secure: config.cookies.secure,
+  sameSite: config.cookies.sameSite,
+  path: '/',
+  maxAge: config.cookies.csrfTokenMaxAgeMs
+});
+
+const issueCsrfToken = (res: Response, config: ResolvedCredExpressConfig): string => {
+  const bindingId = crypto.randomBytes(BINDING_BYTES).toString('base64url');
+  const expiresAt = Date.now() + config.cookies.csrfTokenMaxAgeMs;
+  const token = `${bindingId}.${expiresAt}.${signToken(config, bindingId, expiresAt)}`;
+
+  // Keep the literal cookie name dynamic so configured names (including
+  // __Host- prefixes) are honored.
+  res.cookie(config.cookies.csrfTokenName, token, csrfCookieOptions(config));
+  res.cookie(bindingCookieName(config), bindingId, csrfBindingCookieOptions(config));
+  (res.locals as CredLocals).credCsrfToken = token;
+  return token;
+};
+
 /**
- * Double-submit CSRF protection.
+ * Issues a fresh signed CSRF token bound to a new HTTP-only browser binding.
+ * Call after login, logout, refresh, or any privilege change so a token from
+ * the previous session can never be replayed.
+ */
+export const rotateCsrfToken = (res: Response, config: ResolvedCredExpressConfig): string =>
+  issueCsrfToken(res, config);
+
+/** Clears both CSRF cookies (for example when a session is fully severed). */
+export const clearCsrfCookies = (res: Response, config: ResolvedCredExpressConfig): void => {
+  res.clearCookie(config.cookies.csrfTokenName, {
+    secure: config.cookies.secure,
+    sameSite: config.cookies.sameSite,
+    path: '/'
+  });
+  res.clearCookie(bindingCookieName(config), {
+    httpOnly: true,
+    secure: config.cookies.secure,
+    sameSite: config.cookies.sameSite,
+    path: '/'
+  });
+  delete (res.locals as CredLocals).credCsrfToken;
+};
+
+/**
+ * Signed, session-bound double-submit CSRF protection.
  *
- * A random token is stored in a non-httpOnly cookie. Unsafe requests must echo
- * it in `X-CSRF-Token`; a forged cross-site request cannot read the cookie and
- * therefore cannot set the header. Sessions are created and recovered without
- * a token (login, registration, password reset), then every authenticated
- * state-changing route is protected.
+ * The browser-readable cookie carries `<bindingId>.<expiresAt>.<hmac>` signed
+ * with a server key, while the binding id itself lives in an HTTP-only cookie.
+ * Unsafe requests must echo the token in `X-CSRF-Token`; validation checks the
+ * signature, expiry, header match, and that the token is bound to the current
+ * browser binding cookie.
  */
 export const createCsrfProtection = (
   config: ResolvedCredExpressConfig,
   deps?: SecurityAuditDeps
 ) => {
-  const cookieOptions = csrfCookieOptions(config);
-
   return (req: Request, res: Response, next: NextFunction): void => {
-    let token = readCookie(req, CSRF_COOKIE_NAME);
+    const cookieToken = readCookie(req, config.cookies.csrfTokenName);
+    const bindingId = readCookie(req, bindingCookieName(config));
 
-    if (token === undefined) {
-      token = createToken();
-      // Keep the literal cookie name so CodeQL's CSRF model recognizes this
-      // middleware as token validation (it matches on the `res.cookie` name).
-      res.cookie('csrfToken', token, cookieOptions);
+    let token: string;
+    if (
+      cookieToken !== undefined &&
+      bindingId !== undefined &&
+      isValidToken(cookieToken, bindingId, config)
+    ) {
+      token = cookieToken;
+      (res.locals as CredLocals).credCsrfToken = token;
+    } else {
+      token = issueCsrfToken(res, config);
     }
-
-    (res.locals as CredLocals).credCsrfToken = token;
 
     if (SAFE_METHODS.has(req.method) || isCsrfExempt(req.path)) {
       next();

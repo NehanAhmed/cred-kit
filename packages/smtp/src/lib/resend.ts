@@ -5,7 +5,7 @@ const PREFIX = '@cred-kit/smtp';
 
 export const RESEND_DEFAULTS = {
   baseUrl: 'https://api.resend.com',
-  requestTimeoutMs: 10_000
+  requestTimeoutMs: 5_000
 } as const;
 
 /**

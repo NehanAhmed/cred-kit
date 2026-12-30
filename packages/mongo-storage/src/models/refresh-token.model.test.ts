@@ -137,7 +137,7 @@ describe('getRefreshModel', () => {
 
     expect(token.lookupId).toBe('lookup-1');
 
-    const stored = await RefreshToken.findOne({ lookupId: 'lookup-1' }).lean();
+    const stored = await RefreshToken.findOne({ lookupId: 'lookup-1' }).select('+token').lean();
 
     expect(stored).toMatchObject({
       token: 'hashed-token',

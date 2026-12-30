@@ -6,7 +6,8 @@ const refreshTokenSchema = new mongoose.Schema(
   {
     token: {
       type: String,
-      required: true
+      required: true,
+      select: false
     },
     /**
      * Public, non-secret half of the raw refresh token. It lets the adapter
@@ -36,6 +37,15 @@ const refreshTokenSchema = new mongoose.Schema(
     tokenVersion: {
       type: Number,
       default: null
+    },
+    rotatedAt: {
+      type: Date,
+      default: null
+    },
+    successorToken: {
+      type: String,
+      default: null,
+      select: false
     }
   },
   { timestamps: true, credKitModel: 'refreshToken' }

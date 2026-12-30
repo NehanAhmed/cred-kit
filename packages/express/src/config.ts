@@ -61,7 +61,8 @@ export type ResolvedCredDatabase =
 /** Resolved email configuration, normalized for runtime construction. */
 export type ResolvedCredEmail =
   | { kind: 'email-service'; options: CredEmailServiceOptions }
-  | { kind: 'custom'; adapter: EmailAdapter };
+  | { kind: 'custom'; adapter: EmailAdapter }
+  | { kind: 'none' };
 
 export interface CredOAuthProviderConfig {
   clientId: string;
@@ -75,18 +76,34 @@ export interface CredOAuthConfig {
 }
 
 export interface CredCookieConfig {
-  /** Access-token cookie name. Defaults to `token`. */
+  /**
+   * Access-token cookie name. Defaults to `token`, or `__Host-token` when
+   * `cookies.secure` is enabled.
+   */
   accessTokenName?: string;
-  /** Refresh-token cookie name. Defaults to `refreshToken`. */
+  /**
+   * Refresh-token cookie name. Defaults to `refreshToken`, or
+   * `__Host-refreshToken` when `cookies.secure` is enabled.
+   */
   refreshTokenName?: string;
   /**
+   * CSRF cookie name. Defaults to `csrfToken`, or `__Host-csrfToken` when
+   * `cookies.secure` is enabled.
+   */
+  csrfTokenName?: string;
+  /**
    * `Secure` flag for auth cookies. Defaults to `NODE_ENV === 'production'`.
-   * Enable this whenever the API is served over HTTPS.
+   * In production it must be `true` unless `dangerouslyAllowInsecureCookies`
+   * is explicitly enabled for local testing.
    */
   secure?: boolean;
   /** SameSite policy for standard auth cookies. Defaults to `strict`. */
   sameSite?: CredSameSite;
-  /** Optional cookie domain (for example `.example.com`). */
+  /**
+   * Optional cookie domain (for example `.example.com`). Disallowed for
+   * `__Host-` cookie names, and rejected in production unless
+   * `dangerouslyAllowParentDomainCookies` opts in explicitly.
+   */
   domain?: string;
   /**
    * Access-token cookie path. Defaults to the configured `basePath` (or `/`
@@ -104,6 +121,11 @@ export interface CredCookieConfig {
    * and may not exceed it.
    */
   refreshTokenMaxAgeMs?: number;
+  /**
+   * CSRF token lifetime. Defaults to two hours (or the refresh-cookie lifetime
+   * when shorter) and may not exceed the refresh-cookie lifetime.
+   */
+  csrfTokenMaxAgeMs?: number;
   /**
    * Separate secret used to encrypt refresh-token cookies (at least 32
    * characters). Defaults to an HKDF-derived key from `jwtSecret` with a
@@ -127,10 +149,10 @@ export interface CredHealthConfig {
    */
   enabled?: boolean;
   /**
-   * Optional host-supplied check. When set, the router calls it on each
-   * request and returns `503` if the promise rejects. The built-in default
-   * only reports the adapter's own health with a simple `{ status: 'ok' }`
-   * envelope.
+   * Optional host-supplied readiness check. When set, the router calls it on
+   * each request and returns `503` if the promise rejects. Otherwise the
+   * runtime installs a bounded, cached check against the storage connection
+   * (and the bundled mail transport when present).
    */
   check?: () => Promise<void>;
   /**
@@ -145,6 +167,8 @@ export interface ResolvedCredHealthConfig {
   enabled: boolean;
   check: () => Promise<void>;
   rateLimit: CredRateLimitRule;
+  /** True when no host-supplied check was provided, so runtime may install its own. */
+  usesDefaultCheck: boolean;
 }
 
 export interface CredRateLimitRule {
@@ -199,7 +223,11 @@ export interface CredErrorLogger {
  */
 export interface CredExpressConfig {
   database: CredDatabaseInput;
-  email: CredEmailInput;
+  /**
+   * Email configuration. Omit (or pass `null`/`false`) for email-less mode;
+   * this is only valid when `core.requireEmailVerification` is `false`.
+   */
+  email?: CredEmailInput | null | false;
   /** HS256 signing secret. Must be at least 32 characters (enforced by core). */
   jwtSecret: string;
   /** Frontend origin used for email-verification and OAuth redirects. */
@@ -230,17 +258,43 @@ export interface CredExpressConfig {
   logger?: CredErrorLogger;
   /** Optional health-check route configuration. Enabled by default. */
   health?: CredHealthConfig;
+  /**
+   * Explicit Express `trust proxy` setting applied by the router. Configure
+   * this to match the deployment topology (reverse-proxy hop count or trusted
+   * subnet); leaving it unset keeps Express's default and never trusts
+   * forwarded headers silently.
+   */
+  trustProxy?: boolean | number | string;
+  /**
+   * Escape hatch for local production-mode testing over plain HTTP. Refuses
+   * insecure cookies in production by default.
+   */
+  dangerouslyAllowInsecureCookies?: boolean;
+  /**
+   * Escape hatch for single-instance production deployments that accept
+   * in-memory rate-limit counters. A shared store factory is required in
+   * production by default.
+   */
+  dangerouslyAllowMemoryRateLimit?: boolean;
+  /**
+   * Escape hatch for production deployments that intentionally share cookies
+   * with subdomains. Parent-domain cookies weaken `__Host-` isolation and log a
+   * warning when enabled.
+   */
+  dangerouslyAllowParentDomainCookies?: boolean;
 }
 
 export interface ResolvedCredCookieConfig {
   accessTokenName: string;
   refreshTokenName: string;
+  csrfTokenName: string;
   secure: boolean;
   sameSite: CredSameSite;
   domain?: string;
   accessTokenPath: string;
   accessTokenMaxAgeMs: number;
   refreshTokenMaxAgeMs: number;
+  csrfTokenMaxAgeMs: number;
   cookieEncryptionKey?: string;
   cookieKeyVersion: number;
   cookiePreviousEncryptionKeys: Record<number, string>;
@@ -266,6 +320,7 @@ export interface ResolvedCredExpressConfig {
   health: ResolvedCredHealthConfig;
   /** Exact origins accepted by the unsafe-request Origin/Referer check. */
   allowedOrigins: string[];
+  trustProxy?: boolean | number | string;
 }
 
 /**
@@ -364,7 +419,9 @@ const stripTrailingSlashes = (value: string): string => {
   return value.slice(0, end);
 };
 
-const readUrl = (name: string, value: unknown): string => {
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const readUrl = (name: string, value: unknown, isProduction = false): string => {
   const raw = readRequiredString(name, value);
 
   let url: URL;
@@ -376,8 +433,21 @@ const readUrl = (name: string, value: unknown): string => {
     });
   }
 
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`${PREFIX}: "${name}" must use http or https, received "${url.protocol}"`);
+  if (isProduction) {
+    if (url.protocol !== 'https:') {
+      throw new Error(
+        `${PREFIX}: "${name}" must use https in production, received "${url.protocol}"`
+      );
+    }
+  } else {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error(`${PREFIX}: "${name}" must use http or https, received "${url.protocol}"`);
+    }
+    if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+      throw new Error(
+        `${PREFIX}: "${name}" may only use http for localhost/127.0.0.1 outside production`
+      );
+    }
   }
 
   if (url.search !== '' || url.hash !== '') {
@@ -511,11 +581,28 @@ const readSameSite = (value: unknown): CredSameSite => {
  */
 const readBodyLimit = (value: unknown): string => {
   const raw = readRequiredString('jsonBodyLimit', value ?? '10kb');
+  const match = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|tb|pb)?$/i.exec(raw);
 
-  if (!/^\d+(?:\.\d+)?\s*(?:b|kb|mb|gb|tb|pb)?$/i.test(raw)) {
+  if (!match) {
     throw new Error(
       `${PREFIX}: "jsonBodyLimit" must be a size such as "10kb" or "1mb", received "${raw}"`
     );
+  }
+
+  const units: Record<string, number> = {
+    b: 1,
+    kb: 1024,
+    mb: 1024 * 1024,
+    gb: 1024 ** 3,
+    tb: 1024 ** 4,
+    pb: 1024 ** 5
+  };
+  const bytes = Number(match[1]) * units[(match[2] ?? 'b').toLowerCase()];
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    throw new Error(`${PREFIX}: "jsonBodyLimit" must be a positive size`);
+  }
+  if (bytes > 1024 * 1024) {
+    throw new Error(`${PREFIX}: "jsonBodyLimit" must not exceed "1mb", received "${raw}"`);
   }
 
   return raw;
@@ -640,10 +727,18 @@ const resolveDatabase = (value: unknown): ResolvedCredDatabase => {
  */
 const resolveEmail = (
   value: unknown,
-  context: { authPathPrefix: string; resetTokenTtlMs: number; logger: CredErrorLogger }
+  context: {
+    authPathPrefix: string;
+    resetTokenTtlMs: number;
+    logger: CredErrorLogger;
+    isProduction: boolean;
+  }
 ): ResolvedCredEmail => {
+  if (value === undefined || value === null || value === false) {
+    return { kind: 'none' };
+  }
   if (!isRecord(value)) {
-    throw new Error(`${PREFIX}: "email" is required`);
+    throw new Error(`${PREFIX}: "email" must be an object, false, null, or omitted`);
   }
 
   const hasAdapterShape =
@@ -685,7 +780,7 @@ const resolveEmail = (
     options: {
       ...value,
       EMAIL_FROM: readRequiredString('email.EMAIL_FROM', value.EMAIL_FROM),
-      BACKEND_URL: readUrl('email.BACKEND_URL', value.BACKEND_URL),
+      BACKEND_URL: readUrl('email.BACKEND_URL', value.BACKEND_URL, context.isProduction),
       authPathPrefix: context.authPathPrefix,
       resetTokenTtlMs: context.resetTokenTtlMs,
       logger: value.logger ?? context.logger
@@ -697,7 +792,12 @@ const resolveCookies = (
   overrides: CredCookieConfig | undefined,
   core: CredConfig,
   isProduction: boolean,
-  basePath: string
+  basePath: string,
+  options: {
+    dangerouslyAllowInsecureCookies: boolean;
+    dangerouslyAllowParentDomainCookies: boolean;
+    logger: CredErrorLogger;
+  }
 ): ResolvedCredCookieConfig => {
   if (overrides !== undefined && !isRecord(overrides)) {
     throw new Error(`${PREFIX}: "cookies" must be an object`);
@@ -705,6 +805,13 @@ const resolveCookies = (
 
   const input: CredCookieConfig = overrides ?? {};
   const secure = readBoolean('cookies.secure', input.secure, isProduction);
+
+  if (isProduction && !secure && !options.dangerouslyAllowInsecureCookies) {
+    throw new Error(
+      `${PREFIX}: "cookies.secure" must be true in production; set "dangerouslyAllowInsecureCookies" only for local testing`
+    );
+  }
+
   const sameSite = readSameSite(input.sameSite);
 
   if (sameSite === 'none' && !secure) {
@@ -713,13 +820,57 @@ const resolveCookies = (
     );
   }
 
+  const accessTokenName = readRequiredString(
+    'cookies.accessTokenName',
+    input.accessTokenName ?? (secure ? '__Host-token' : 'token')
+  );
+  const refreshTokenName = readRequiredString(
+    'cookies.refreshTokenName',
+    input.refreshTokenName ?? (secure ? '__Host-refreshToken' : 'refreshToken')
+  );
+  const csrfTokenName = readRequiredString(
+    'cookies.csrfTokenName',
+    input.csrfTokenName ?? (secure ? '__Host-csrfToken' : 'csrfToken')
+  );
+  const usesHostPrefix = [accessTokenName, refreshTokenName, csrfTokenName].some((name) =>
+    name.startsWith('__Host-')
+  );
+  const domain = readOptionalString('cookies.domain', input.domain);
+
+  if (usesHostPrefix) {
+    if (!secure) {
+      throw new Error(`${PREFIX}: "__Host-" cookies require "cookies.secure": true`);
+    }
+    if (domain !== undefined) {
+      throw new Error(`${PREFIX}: "__Host-" cookies cannot be combined with "cookies.domain"`);
+    }
+  }
+
+  if (domain !== undefined) {
+    if (isProduction && !options.dangerouslyAllowParentDomainCookies) {
+      throw new Error(
+        `${PREFIX}: "cookies.domain" is not allowed in production unless "dangerouslyAllowParentDomainCookies" is enabled`
+      );
+    }
+    if (isProduction && options.dangerouslyAllowParentDomainCookies) {
+      options.logger.error(
+        `${PREFIX}: warning: parent-domain cookies are enabled in production and weaken cookie isolation`
+      );
+    }
+  }
+
   const accessTokenPath = readRequiredString(
     'cookies.accessTokenPath',
-    input.accessTokenPath ?? (basePath === '' ? '/' : basePath)
+    input.accessTokenPath ??
+      (accessTokenName.startsWith('__Host-') || basePath === '' ? '/' : basePath)
   );
 
   if (!accessTokenPath.startsWith('/')) {
     throw new Error(`${PREFIX}: "cookies.accessTokenPath" must start with "/"`);
+  }
+
+  if (accessTokenName.startsWith('__Host-') && accessTokenPath !== '/') {
+    throw new Error(`${PREFIX}: "__Host-" cookies require "cookies.accessTokenPath" to be "/"`);
   }
 
   const accessTokenExpiresInMs = parseDurationMs('core.accessTokenExpiry', core.accessTokenExpiry);
@@ -740,6 +891,16 @@ const resolveCookies = (
   if (refreshTokenMaxAgeMs > core.refreshTokenTtlMs) {
     throw new Error(
       `${PREFIX}: "cookies.refreshTokenMaxAgeMs" cannot exceed "core.refreshTokenTtlMs" (${core.refreshTokenTtlMs}ms)`
+    );
+  }
+
+  const csrfTokenMaxAgeMs = readPositiveInteger(
+    'cookies.csrfTokenMaxAgeMs',
+    input.csrfTokenMaxAgeMs ?? Math.min(2 * 60 * 60 * 1000, refreshTokenMaxAgeMs)
+  );
+  if (csrfTokenMaxAgeMs > refreshTokenMaxAgeMs) {
+    throw new Error(
+      `${PREFIX}: "cookies.csrfTokenMaxAgeMs" cannot exceed "cookies.refreshTokenMaxAgeMs" (${refreshTokenMaxAgeMs}ms)`
     );
   }
 
@@ -776,20 +937,16 @@ const resolveCookies = (
   }
 
   return {
-    accessTokenName: readRequiredString(
-      'cookies.accessTokenName',
-      input.accessTokenName ?? 'token'
-    ),
-    refreshTokenName: readRequiredString(
-      'cookies.refreshTokenName',
-      input.refreshTokenName ?? 'refreshToken'
-    ),
+    accessTokenName,
+    refreshTokenName,
+    csrfTokenName,
     secure,
     sameSite,
-    domain: readOptionalString('cookies.domain', input.domain),
+    ...(domain === undefined ? {} : { domain }),
     accessTokenPath,
     accessTokenMaxAgeMs,
     refreshTokenMaxAgeMs,
+    csrfTokenMaxAgeMs,
     cookieEncryptionKey,
     cookieKeyVersion,
     cookiePreviousEncryptionKeys: previousKeys
@@ -914,9 +1071,10 @@ const HEALTH_RATE_LIMIT_DEFAULTS: CredRateLimitRule = {
 };
 
 const resolveHealth = (userHealth: CredHealthConfig | undefined): ResolvedCredHealthConfig => {
-  const enabled = userHealth?.enabled ?? true;
-
-  if (userHealth !== undefined && typeof userHealth !== 'object') {
+  if (
+    userHealth !== undefined &&
+    (typeof userHealth !== 'object' || userHealth === null || Array.isArray(userHealth))
+  ) {
     throw new Error(`${PREFIX}: "health" must be an object or omitted`);
   }
 
@@ -924,16 +1082,59 @@ const resolveHealth = (userHealth: CredHealthConfig | undefined): ResolvedCredHe
     throw new Error(`${PREFIX}: "health.check" must be a function`);
   }
 
+  if (userHealth?.rateLimit !== undefined && !isRecord(userHealth.rateLimit)) {
+    throw new Error(`${PREFIX}: "health.rateLimit" must be an object`);
+  }
+
+  const enabled = readBoolean('health.enabled', userHealth?.enabled, true);
+  const rateLimitInput = userHealth?.rateLimit ?? {};
   const rateLimit: CredRateLimitRule = {
-    ...HEALTH_RATE_LIMIT_DEFAULTS,
-    ...userHealth?.rateLimit
+    windowMs: readPositiveInteger(
+      'health.rateLimit.windowMs',
+      rateLimitInput.windowMs ?? HEALTH_RATE_LIMIT_DEFAULTS.windowMs
+    ),
+    max: readPositiveInteger(
+      'health.rateLimit.max',
+      rateLimitInput.max ?? HEALTH_RATE_LIMIT_DEFAULTS.max
+    ),
+    message: readRequiredString(
+      'health.rateLimit.message',
+      rateLimitInput.message ?? HEALTH_RATE_LIMIT_DEFAULTS.message
+    )
   };
+
+  const usesDefaultCheck = userHealth?.check === undefined;
+  const defaultCheck = (): Promise<void> => Promise.resolve();
 
   return {
     enabled,
-    check: userHealth?.check ?? (() => Promise.resolve()),
-    rateLimit
+    check: userHealth?.check ?? defaultCheck,
+    rateLimit,
+    usesDefaultCheck
   };
+};
+
+const resolveTrustProxy = (value: unknown): boolean | number | string | undefined => {
+  if (value === undefined) return undefined;
+
+  if (typeof value === 'boolean') return value;
+
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`${PREFIX}: "trustProxy" must be a non-negative integer hop count`);
+    }
+    return value;
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') {
+      throw new Error(`${PREFIX}: "trustProxy" must not be an empty string`);
+    }
+    return trimmed;
+  }
+
+  throw new Error(`${PREFIX}: "trustProxy" must be a boolean, number, or string`);
 };
 
 /**
@@ -948,6 +1149,23 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
   }
 
   const database = resolveDatabase(userConfig.database);
+  const isProduction = process.env.NODE_ENV === 'production';
+  const dangerouslyAllowInsecureCookies = readBoolean(
+    'dangerouslyAllowInsecureCookies',
+    userConfig.dangerouslyAllowInsecureCookies,
+    false
+  );
+  const dangerouslyAllowMemoryRateLimit = readBoolean(
+    'dangerouslyAllowMemoryRateLimit',
+    userConfig.dangerouslyAllowMemoryRateLimit,
+    false
+  );
+  const dangerouslyAllowParentDomainCookies = readBoolean(
+    'dangerouslyAllowParentDomainCookies',
+    userConfig.dangerouslyAllowParentDomainCookies,
+    false
+  );
+  const trustProxy = resolveTrustProxy(userConfig.trustProxy);
 
   const jwtSecretCheck = (): void => {
     if (typeof userConfig.jwtSecret !== 'string') {
@@ -965,11 +1183,11 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
   };
   jwtSecretCheck();
 
-  const clientUrl = readUrl('clientUrl', userConfig.clientUrl);
-  const backendUrl = readUrl('backendUrl', userConfig.backendUrl);
+  const clientUrl = readUrl('clientUrl', userConfig.clientUrl, isProduction);
+  const backendUrl = readUrl('backendUrl', userConfig.backendUrl, isProduction);
   const passwordResetPageUrl =
     userConfig.core?.passwordResetPageUrl !== undefined
-      ? readUrl('core.passwordResetPageUrl', userConfig.core.passwordResetPageUrl)
+      ? readUrl('core.passwordResetPageUrl', userConfig.core.passwordResetPageUrl, isProduction)
       : `${clientUrl}/reset-password`;
   const core: CredConfig = {
     ...resolveCoreConfig(userConfig.core),
@@ -977,14 +1195,29 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
   };
   const basePath = readBasePath(userConfig.basePath ?? '/api');
   const authPathPrefix = `${basePath}/auth`;
-  const isProduction = process.env.NODE_ENV === 'production';
   const logger = resolveLogger(userConfig.logger);
   const email = resolveEmail(userConfig.email, {
     authPathPrefix,
     resetTokenTtlMs: core.resetTokenTtlMs,
+    logger,
+    isProduction
+  });
+  const cookies = resolveCookies(userConfig.cookies, core, isProduction, basePath, {
+    dangerouslyAllowInsecureCookies,
+    dangerouslyAllowParentDomainCookies,
     logger
   });
-  const cookies = resolveCookies(userConfig.cookies, core, isProduction, basePath);
+
+  if (email.kind === 'none' && core.requireEmailVerification) {
+    throw new Error(`${PREFIX}: "email" is required when "core.requireEmailVerification" is true`);
+  }
+
+  const rateLimitStoreFactory = resolveRateLimitStoreFactory(userConfig.rateLimitStoreFactory);
+  if (isProduction && rateLimitStoreFactory === undefined && !dangerouslyAllowMemoryRateLimit) {
+    throw new Error(
+      `${PREFIX}: "rateLimitStoreFactory" is required in production; set "dangerouslyAllowMemoryRateLimit" to accept in-memory counters`
+    );
+  }
 
   if (!isSameSite(clientUrl, backendUrl) && cookies.sameSite !== 'none') {
     throw new Error(
@@ -1016,12 +1249,13 @@ export const resolveCredConfig = (userConfig: CredExpressConfig): ResolvedCredEx
     oauth: resolveOAuth(userConfig.oauth),
     cookies,
     rateLimits: resolveCredRateLimits(userConfig.rateLimits),
-    rateLimitStoreFactory: resolveRateLimitStoreFactory(userConfig.rateLimitStoreFactory),
+    rateLimitStoreFactory,
     core,
     jsonBodyLimit: readBodyLimit(userConfig.jsonBodyLimit),
     logger,
     health: resolveHealth(userConfig.health),
-    allowedOrigins: allowedOriginsFor(clientUrl, backendUrl)
+    allowedOrigins: allowedOriginsFor(clientUrl, backendUrl),
+    ...(trustProxy === undefined ? {} : { trustProxy })
   };
 };
 

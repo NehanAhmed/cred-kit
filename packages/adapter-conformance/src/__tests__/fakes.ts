@@ -92,6 +92,34 @@ export const matchesFilter = (record: unknown, filter: unknown): boolean => {
 
 const clone = <T>(value: T): T => ({ ...(value as object) }) as T;
 
+const USER_SENSITIVE_FIELDS = [
+  'password',
+  'verificationToken',
+  'verificationTokenLookup',
+  'resetPasswordToken',
+  'resetPasswordTokenLookup'
+] as const;
+
+const assertAllowedFilter = (
+  filter: object,
+  options: { allowEmptyFilter?: boolean } | undefined,
+  operation: string
+): void => {
+  if (Object.keys(cleanedFilter(filter)).length === 0 && options?.allowEmptyFilter !== true) {
+    throw new Error(`${operation} requires a non-empty filter`);
+  }
+};
+
+const toPublicUser = (user: User, includeSensitive = false): User => {
+  const result = clone(user) as unknown as Record<string, unknown>;
+  if (!includeSensitive) {
+    for (const field of USER_SENSITIVE_FIELDS) {
+      delete result[field];
+    }
+  }
+  return result as unknown as User;
+};
+
 export class ReferenceUserAdapter implements UserDatabaseAdapter {
   readonly capabilities = REQUIRED_ADAPTER_CAPABILITIES;
   readonly users: User[] = [];
@@ -101,9 +129,13 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
     this.users.length = 0;
   }
 
-  async findOne(filter: Partial<User>): Promise<User | null> {
+  async findOne(
+    filter: Partial<User>,
+    options?: { includeSensitive?: boolean; allowEmptyFilter?: boolean }
+  ): Promise<User | null> {
+    assertAllowedFilter(filter, options, 'findOne');
     const found = this.users.find((user) => matchesFilter(user, filter)) ?? null;
-    return found === null ? null : clone(found);
+    return found === null ? null : toPublicUser(found, options?.includeSensitive === true);
   }
 
   async create(input: CreateUserInput): Promise<User> {
@@ -139,7 +171,7 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
     };
 
     this.users.push(user);
-    return clone(user);
+    return toPublicUser(user);
   }
 
   async delete(id: string): Promise<void> {
@@ -153,7 +185,7 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
 
     this.assertUnique(updates, id);
     Object.assign(user, updates, { updatedAt: new Date() });
-    return clone(user);
+    return toPublicUser(user);
   }
 
   async findOneByTwoConditions(
@@ -169,7 +201,7 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
     const found =
       this.users.find((user) => filters.some((filter) => matchesFilter(user, filter))) ?? null;
 
-    return found === null ? null : clone(found);
+    return found === null ? null : toPublicUser(found);
   }
 
   async incrementLoginAttempts(id: string): Promise<number> {
@@ -180,13 +212,18 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
     return user.loginAttempts;
   }
 
-  async findOneAndUpdate(condition: UserQuery, updates: Partial<User>): Promise<User | null> {
+  async findOneAndUpdate(
+    condition: UserQuery,
+    updates: Partial<User>,
+    options?: { includeSensitive?: boolean; allowEmptyFilter?: boolean }
+  ): Promise<User | null> {
+    assertAllowedFilter(condition, options, 'findOneAndUpdate');
     const user = this.users.find((candidate) => matchesFilter(candidate, condition));
     if (!user) return null;
 
     this.assertUnique(updates, user.id);
     Object.assign(user, updates, { updatedAt: new Date() });
-    return clone(user);
+    return toPublicUser(user, options?.includeSensitive === true);
   }
 
   protected assertUnique(input: Partial<User>, excludeId?: string): void {
@@ -208,9 +245,17 @@ export class ReferenceUserAdapter implements UserDatabaseAdapter {
 
 export type StoredRefreshToken = RefreshToken & { internalId: string };
 
-const toPublicToken = (stored: StoredRefreshToken): RefreshToken => {
+const REFRESH_TOKEN_SENSITIVE_FIELDS = ['token', 'successorToken'] as const;
+
+const toPublicToken = (stored: StoredRefreshToken, includeSensitive = false): RefreshToken => {
   const { internalId: _internalId, ...token } = stored;
-  return clone(token);
+  const result = clone(token) as unknown as Record<string, unknown>;
+  if (!includeSensitive) {
+    for (const field of REFRESH_TOKEN_SENSITIVE_FIELDS) {
+      delete result[field];
+    }
+  }
+  return result as unknown as RefreshToken;
 };
 
 export class ReferenceRefreshTokenAdapter implements RefreshTokenDatabaseAdapter {
@@ -222,9 +267,13 @@ export class ReferenceRefreshTokenAdapter implements RefreshTokenDatabaseAdapter
     this.tokens.length = 0;
   }
 
-  async findOne(filter: Partial<RefreshToken>): Promise<RefreshToken | null> {
+  async findOne(
+    filter: Partial<RefreshToken>,
+    options?: { includeSensitive?: boolean; allowEmptyFilter?: boolean }
+  ): Promise<RefreshToken | null> {
+    assertAllowedFilter(filter, options, 'findOne');
     const found = this.tokens.find((token) => matchesFilter(token, filter)) ?? null;
-    return found === null ? null : toPublicToken(found);
+    return found === null ? null : toPublicToken(found, options?.includeSensitive === true);
   }
 
   async create(token: RefreshToken): Promise<RefreshToken> {
@@ -254,24 +303,29 @@ export class ReferenceRefreshTokenAdapter implements RefreshTokenDatabaseAdapter
 
   async findOneAndUpdate(
     condition: Partial<RefreshToken>,
-    updation: Partial<RefreshToken>
+    updation: Partial<RefreshToken>,
+    options?: { includeSensitive?: boolean; allowEmptyFilter?: boolean }
   ): Promise<RefreshToken | null> {
+    assertAllowedFilter(condition, options, 'findOneAndUpdate');
     const token = this.tokens.find((candidate) => matchesFilter(candidate, condition));
     if (!token) return null;
 
     this.assertUnique(updation, token.internalId);
     Object.assign(token, updation);
-    return toPublicToken(token);
+    return toPublicToken(token, options?.includeSensitive === true);
   }
 
-  async deleteMany(filter: Partial<RefreshToken>): Promise<void> {
+  async deleteMany(
+    filter: Partial<RefreshToken>,
+    options?: { includeSensitive?: boolean; allowEmptyFilter?: boolean }
+  ): Promise<void> {
     const query = cleanedFilter(filter);
-    if (Object.keys(query).length === 0) {
+    if (Object.keys(query).length === 0 && options?.allowEmptyFilter !== true) {
       throw new Error('deleteMany requires at least one filter field');
     }
 
     for (let index = this.tokens.length - 1; index >= 0; index -= 1) {
-      if (matchesFilter(this.tokens[index], query)) {
+      if (Object.keys(query).length === 0 || matchesFilter(this.tokens[index], query)) {
         this.tokens.splice(index, 1);
       }
     }

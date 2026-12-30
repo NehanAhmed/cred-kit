@@ -1,5 +1,4 @@
 import { generateAccessToken } from '@cred-kit/core';
-import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
@@ -29,7 +28,6 @@ const signTestToken = (payload: Record<string, unknown>): string => {
 };
 
 type GuardOptions = {
-  cookieParser?: boolean;
   cookieName?: string;
   auditDatabase?: ReturnType<typeof makeDeps>['audit'];
   logger?: { error: (...args: unknown[]) => void };
@@ -37,8 +35,6 @@ type GuardOptions = {
 
 const buildGuardApp = (userDatabase: FakeUserDatabase, options: GuardOptions = {}): Express => {
   const app = express();
-
-  if (options.cookieParser) app.use(cookieParser());
 
   app.get(
     '/protected',
@@ -85,13 +81,15 @@ describe('createAuthGuard', () => {
     });
   });
 
-  it('attaches the verified payload when cookie-parser is mounted', async () => {
-    const { app } = seededGuardApp({ cookieParser: true });
+  it('rejects duplicate access-token cookie names', async () => {
+    const { app } = seededGuardApp();
 
-    const response = await request(app).get('/protected').set('Cookie', `token=${accessToken()}`);
+    const response = await request(app)
+      .get('/protected')
+      .set('Cookie', `token=${accessToken()}; token=${accessToken()}`);
 
-    expect(response.status).toBe(200);
-    expect(response.body.user).toMatchObject({ ...USER, tokenType: 'access' });
+    expect(response.status).toBe(401);
+    expect(response.body.message).toBe('Unauthorized');
   });
 
   it('returns the standard 401 envelope when the cookie is missing', async () => {

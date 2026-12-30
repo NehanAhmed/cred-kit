@@ -37,6 +37,12 @@ const emailOptions = (
 ): EmailSendOptions | undefined =>
   requestId ? { idempotencyKey: `${requestId}:${operation}` } : undefined;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isOAuthProvider = (value: unknown): value is 'google' | 'github' =>
+  value === 'google' || value === 'github';
+
 const isSyntheticOAuthEmail = (email: string): boolean => {
   const domain = email.trim().toLowerCase().split('@').pop();
   return domain !== undefined && SYNTHETIC_OAUTH_DOMAINS.has(domain);
@@ -89,6 +95,23 @@ export async function findOrCreateOAuthUser(
   const cfg = resolveConfig(config);
   assertUserAdapterContract(deps.userDatabase);
   const audit = createAuditLogger(context, deps);
+  if (
+    !isRecord(input) ||
+    !isOAuthProvider(input.provider) ||
+    typeof input.profileId !== 'string' ||
+    input.profileId.trim() === '' ||
+    typeof input.isEmailVerified !== 'boolean' ||
+    (input.email !== undefined && typeof input.email !== 'string') ||
+    (input.displayName !== undefined && typeof input.displayName !== 'string') ||
+    (input.avatar !== undefined && typeof input.avatar !== 'string')
+  ) {
+    audit({
+      action: 'oauth_login',
+      status: 'failure',
+      metadata: { reason: 'Invalid OAuth identity payload' }
+    });
+    throw new AuthError('INVALID_REQUEST', 'Invalid OAuth identity', 400);
+  }
   const { provider, profileId, email, displayName, avatar, isEmailVerified } = input;
   const providerField = providerFieldFor(provider);
   const normalizedEmail = email?.trim().toLowerCase();
@@ -203,6 +226,16 @@ export async function linkOAuthAccount(
   assertUserAdapterContract(deps.userDatabase);
   if (deps.refreshTokenDatabase) assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const audit = createAuditLogger(context, deps);
+  if (
+    !isRecord(input) ||
+    typeof input.userId !== 'string' ||
+    input.userId.trim() === '' ||
+    !isOAuthProvider(input.provider) ||
+    typeof input.profileId !== 'string' ||
+    input.profileId.trim() === ''
+  ) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid OAuth link request', 400);
+  }
 
   const user = await deps.userDatabase.findOne({ id: input.userId });
   if (!user) {
@@ -287,7 +320,19 @@ export async function oauthCallback(
   assertUserAdapterContract(deps.userDatabase);
   assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
   const audit = createAuditLogger(context, deps);
-  const { user: suppliedUser, provider, profileId } = input;
+  if (
+    !isRecord(input) ||
+    !isOAuthProvider(input.provider) ||
+    typeof input.profileId !== 'string' ||
+    input.profileId.trim() === '' ||
+    (input.user !== undefined &&
+      input.user !== null &&
+      (!isRecord(input.user) || typeof input.user.id !== 'string'))
+  ) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid OAuth callback payload', 400);
+  }
+  const payload = input as OAuthCallbackInput;
+  const { user: suppliedUser, provider, profileId } = payload;
   const userId = suppliedUser?.id;
 
   const failureAudit = (reason: string) => {

@@ -81,6 +81,22 @@ export const generateRefreshTokenData = async (
   return { rawToken, family, hashedToken, expiresAt, lookupId };
 };
 
+const PLACEHOLDER_SECRET_PATTERN =
+  /(?:changeme|change-me|placeholder|example|your[-_]?(?:jwt[-_]?)?secret|replace[-_]?me|test[-_]?secret|jwt[-_]?secret|supersecret)/i;
+
+const shannonEntropyBitsPerChar = (value: string): number => {
+  const counts = new Map<string, number>();
+  for (const char of value) {
+    counts.set(char, (counts.get(char) ?? 0) + 1);
+  }
+  let bits = 0;
+  for (const count of counts.values()) {
+    const probability = count / value.length;
+    bits -= probability * Math.log2(probability);
+  }
+  return bits;
+};
+
 export function assertJwtSecret(secret: unknown): asserts secret is string {
   if (typeof secret !== 'string' || secret.length === 0) {
     throw new Error('cred-kit: jwtSecret is required and must be a non-empty string');
@@ -89,13 +105,33 @@ export function assertJwtSecret(secret: unknown): asserts secret is string {
   if (secret.length < 32) {
     throw new Error('cred-kit: jwtSecret must be at least 32 characters');
   }
+  if (secret.length > 1024) {
+    throw new Error('cred-kit: jwtSecret must be at most 1024 characters');
+  }
+  if (/\s/.test(secret)) {
+    throw new Error('cred-kit: jwtSecret must not contain whitespace');
+  }
+  if (PLACEHOLDER_SECRET_PATTERN.test(secret)) {
+    throw new Error(
+      'cred-kit: jwtSecret appears to be a placeholder or example value; generate a random secret'
+    );
+  }
+  const distinct = new Set(secret).size;
+  const entropyBits = shannonEntropyBitsPerChar(secret) * secret.length;
+  if (distinct < 10 || entropyBits < 128) {
+    throw new Error(
+      'cred-kit: jwtSecret has insufficient entropy; use a random 32-byte value (for example base64url)'
+    );
+  }
 }
+
 export const generateAccessToken = (
   user: { id: string; email: string; username: string; tokenVersion: number },
   secret: string,
   config: Partial<CredConfig> = {}
 ): string => {
   assertJwtSecret(secret);
+  const cfg = resolveConfig(config);
 
   return jwt.sign(
     {
@@ -104,11 +140,14 @@ export const generateAccessToken = (
       username: user.username,
       tokenType: 'access',
       tokenVersion: user.tokenVersion
-    } satisfies JWTPayload,
+    } satisfies Omit<JWTPayload, 'jti' | 'iss' | 'aud' | 'iat' | 'exp'>,
     secret,
     {
-      expiresIn: resolveConfig(config).accessTokenExpiry as jwt.SignOptions['expiresIn'],
-      algorithm: 'HS256'
+      expiresIn: cfg.accessTokenExpiry as jwt.SignOptions['expiresIn'],
+      algorithm: 'HS256',
+      issuer: cfg.jwtIssuer,
+      audience: cfg.jwtAudience,
+      jwtid: crypto.randomUUID()
     }
   );
 };
@@ -116,21 +155,40 @@ export const generateAccessToken = (
 /**
  * Verifies an access token and returns its payload.
  * Throws `AuthError('INVALID_TOKEN')` when the token is missing, malformed,
- * expired, or is not an access token.
+ * expired, has the wrong issuer/audience, or is not an access token.
  */
-export const verifyAccessToken = (token: string, secret: string): JWTPayload => {
+export const verifyAccessToken = (
+  token: string,
+  secret: string,
+  config: Partial<CredConfig> = {}
+): JWTPayload => {
   if (!token) {
     throw new AuthError('INVALID_TOKEN', 'Unauthorized', 401);
   }
 
   try {
-    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as JWTPayload;
+    const cfg = resolveConfig(config);
+    const decoded = jwt.verify(token, secret, {
+      algorithms: ['HS256'],
+      issuer: cfg.jwtIssuer,
+      audience: cfg.jwtAudience
+    }) as JWTPayload;
 
     if (
       decoded.tokenType !== 'access' ||
-      !decoded.id ||
-      !decoded.email ||
-      !decoded.username ||
+      typeof decoded.id !== 'string' ||
+      decoded.id.length === 0 ||
+      typeof decoded.email !== 'string' ||
+      decoded.email.length === 0 ||
+      typeof decoded.username !== 'string' ||
+      decoded.username.length === 0 ||
+      typeof decoded.jti !== 'string' ||
+      decoded.jti.length === 0 ||
+      typeof decoded.iss !== 'string' ||
+      decoded.iss !== cfg.jwtIssuer ||
+      (typeof decoded.aud === 'string'
+        ? decoded.aud !== cfg.jwtAudience
+        : !Array.isArray(decoded.aud) || !decoded.aud.includes(cfg.jwtAudience)) ||
       !Number.isInteger(decoded.tokenVersion) ||
       decoded.tokenVersion < 0
     ) {
@@ -141,5 +199,47 @@ export const verifyAccessToken = (token: string, secret: string): JWTPayload => 
   } catch (error) {
     if (error instanceof AuthError) throw error;
     throw new AuthError('INVALID_TOKEN', 'Invalid token', 401);
+  }
+};
+
+const TOKEN_ENC_SALT = 'cred-kit:stored-token:salt:v1';
+const TOKEN_ENC_INFO = 'cred-kit:stored-token:aes-256-gcm';
+
+const deriveStoredTokenKey = (secret: string): Buffer =>
+  Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from(TOKEN_ENC_SALT, 'utf8'),
+      Buffer.from(TOKEN_ENC_INFO, 'utf8'),
+      32
+    )
+  );
+
+/**
+ * Encrypts a short-lived stored secret (for example a rotated refresh token
+ * returned idempotently during the rotation grace window) with a key derived
+ * from the JWT secret. The stored value never exposes the raw token.
+ */
+export const encryptStoredSecret = (plaintext: string, secret: string): string => {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveStoredTokenKey(secret), iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+};
+
+export const decryptStoredSecret = (encoded: string, secret: string): string | null => {
+  const parts = encoded.split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', deriveStoredTokenKey(secret), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
   }
 };

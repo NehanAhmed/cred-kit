@@ -11,11 +11,8 @@ export type UserQuery = {
   [K in keyof User]?: QueryValue<User[K]>;
 };
 
-export type CreateUserInput = RegisterRequest & {
-  verificationToken?: string;
-  verificationTokenExpires?: Date;
-  verificationTokenLookup?: string | null;
-} & Partial<
+export type CreateUserInput = RegisterRequest &
+  Partial<
     Pick<
       User,
       | 'verificationToken'
@@ -74,9 +71,22 @@ export const REQUIRED_ADAPTER_CAPABILITIES: AdapterCapabilities = Object.freeze(
  * backwards compatibility; callers needing unambiguous identity must validate
  * both identifiers themselves.
  */
+export interface AdapterReadOptions {
+  /**
+   * Return secret fields (password hashes, verification/reset/refresh token
+   * hashes) that adapters omit from reads by default.
+   */
+  includeSensitive?: boolean;
+  /**
+   * Allow a filter with no identity/equality fields. Adapters fail closed on
+   * empty filters by default; administrative callers must opt in explicitly.
+   */
+  allowEmptyFilter?: boolean;
+}
+
 export interface UserDatabaseAdapter {
   readonly capabilities: AdapterCapabilities;
-  findOne(filter: Partial<User>): Promise<User | null>;
+  findOne(filter: Partial<User>, options?: AdapterReadOptions): Promise<User | null>;
   create(user: CreateUserInput): Promise<User>;
   delete(id: string): Promise<void>;
   update(id: string, updates: Partial<User>): Promise<User>;
@@ -90,12 +100,19 @@ export interface UserDatabaseAdapter {
    * Atomically updates the first user matching `condition`.
    * Returns `null` when no user matches; a no-match must not throw.
    */
-  findOneAndUpdate(condition: UserQuery, updates: Partial<User>): Promise<User | null>;
+  findOneAndUpdate(
+    condition: UserQuery,
+    updates: Partial<User>,
+    options?: AdapterReadOptions
+  ): Promise<User | null>;
 }
 
 export interface RefreshTokenDatabaseAdapter {
   readonly capabilities: AdapterCapabilities;
-  findOne(filter: Partial<RefreshToken>): Promise<RefreshToken | null>;
+  findOne(
+    filter: Partial<RefreshToken>,
+    options?: AdapterReadOptions
+  ): Promise<RefreshToken | null>;
   create(token: RefreshToken): Promise<RefreshToken>;
   delete(token: string): Promise<void>;
   update(id: string, updates: Partial<RefreshToken>): Promise<RefreshToken>;
@@ -105,9 +122,10 @@ export interface RefreshTokenDatabaseAdapter {
    */
   findOneAndUpdate(
     condition: Partial<RefreshToken>,
-    updation: Partial<RefreshToken>
+    updation: Partial<RefreshToken>,
+    options?: AdapterReadOptions
   ): Promise<RefreshToken | null>;
-  deleteMany(filter: Partial<RefreshToken>): Promise<void>;
+  deleteMany(filter: Partial<RefreshToken>, options?: AdapterReadOptions): Promise<void>;
 }
 
 export interface EmailSendOptions {
@@ -137,6 +155,16 @@ export interface EmailAdapter {
   sendAccountDeleted?(email: string, options?: EmailSendOptions): Promise<void>;
   /** Optional security notification sent on a first or new-IP login. */
   sendNewLogin?(email: string, details: NewLoginDetails, options?: EmailSendOptions): Promise<void>;
+  /** Optional neutral notice sent when registration targets an existing account. */
+  sendAccountExists?(email: string, options?: EmailSendOptions): Promise<void>;
+  /** Optional security notification sent when an account is locked after failed logins. */
+  sendAccountLocked?(
+    email: string,
+    details: { lockoutUntil: Date },
+    options?: EmailSendOptions
+  ): Promise<void>;
+  /** Optional security notification sent after refresh-token reuse revokes a family. */
+  sendSessionRevoked?(email: string, options?: EmailSendOptions): Promise<void>;
 }
 
 export interface AuditLogFilter {
@@ -150,17 +178,17 @@ export interface AuditDatabaseAdapter {
    */
   find(
     filter: AuditLogFilter,
-    options: { skip: number; limit: number }
+    options: { skip: number; limit: number } & AdapterReadOptions
   ): Promise<AuditLogInterface[]>;
   /**
    * Returns the number of logs matching `filter`.
    */
-  count(filter: AuditLogFilter): Promise<number>;
+  count(filter: AuditLogFilter, options?: AdapterReadOptions): Promise<number>;
   /**
    * Deletes every log matching `filter`, used when an account is deleted so
    * personal data is not retained for the full audit retention window.
    */
-  deleteMany(filter: AuditLogFilter): Promise<void>;
+  deleteMany(filter: AuditLogFilter, options?: AdapterReadOptions): Promise<void>;
 }
 
 /**

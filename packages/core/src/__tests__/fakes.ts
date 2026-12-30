@@ -12,9 +12,9 @@ import {
   UserDatabaseAdapter
 } from '../types/deps.types.js';
 
-// `generateAccessToken` rejects secrets shorter than 32 characters, so the
-// shared test secret must satisfy the same policy as a production secret.
-export const TEST_JWT_SECRET = 'test-jwt-secret-0123456789abcdef-0123456789abcdef';
+// `generateAccessToken` rejects short, placeholder, and low-entropy secrets,
+// so the shared test secret is a random-looking 256-bit hex value.
+export const TEST_JWT_SECRET = '9f4c2a7b1e6d8c3f5a0b7e2d9c4f1a6b8e3d0c5f7a2b9e4d1c6f8a3b0e5d7c2f';
 
 /**
  * Matches an in-memory record against an adapter filter, including the
@@ -284,6 +284,9 @@ export class FakeEmail implements EmailAdapter {
   readonly passwordResetCompleted: Array<{ to: string }> = [];
   readonly accountDeleted: Array<{ to: string }> = [];
   readonly newLogins: Array<{ to: string; ip?: string | null; userAgent?: string | null }> = [];
+  readonly accountExists: Array<{ to: string }> = [];
+  readonly accountLocked: Array<{ to: string; lockoutUntil: Date }> = [];
+  readonly sessionRevoked: Array<{ to: string }> = [];
   verificationFails = false;
   passwordResetFails = false;
 
@@ -319,6 +322,18 @@ export class FakeEmail implements EmailAdapter {
     details: { ip?: string | null; userAgent?: string | null }
   ): Promise<void> {
     this.newLogins.push({ to, ip: details.ip, userAgent: details.userAgent });
+  }
+
+  async sendAccountExists(to: string): Promise<void> {
+    this.accountExists.push({ to });
+  }
+
+  async sendAccountLocked(to: string, details: { lockoutUntil: Date }): Promise<void> {
+    this.accountLocked.push({ to, lockoutUntil: details.lockoutUntil });
+  }
+
+  async sendSessionRevoked(to: string): Promise<void> {
+    this.sessionRevoked.push({ to });
   }
 }
 

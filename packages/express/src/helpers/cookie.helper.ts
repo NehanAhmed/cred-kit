@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { CookieOptions, Response, Request } from 'express';
 import type { CredSameSite, ResolvedCredExpressConfig } from '../config.js';
 import { authCookiePath } from './path.helper.js';
+import { readCookie } from './request.helper.js';
 
 /** OAuth state cookie lifetime (matches the shipped API). */
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -92,15 +93,31 @@ const decryptRefreshTokenFromCookie = (
   }
 };
 
+const isHostPrefix = (name: string): boolean => name.startsWith('__Host-');
+
+const cookiePathFor = (name: string, fallbackPath: string): string =>
+  isHostPrefix(name) ? '/' : fallbackPath;
+
 const commonOptions = (
   config: ResolvedCredExpressConfig,
-  sameSite: CredSameSite
+  sameSite: CredSameSite,
+  name?: string
 ): CookieOptions => ({
   httpOnly: true,
   secure: config.cookies.secure,
   sameSite,
-  ...(config.cookies.domain === undefined ? {} : { domain: config.cookies.domain })
+  ...(config.cookies.domain === undefined || (name !== undefined && isHostPrefix(name))
+    ? {}
+    : { domain: config.cookies.domain })
 });
+
+/** OAuth state cookie name; `__Host-` prefixed when secure cookies are enabled. */
+export const oauthStateCookieName = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.secure ? `__Host-${OAUTH_STATE_COOKIE}` : OAUTH_STATE_COOKIE;
+
+/** PKCE verifier cookie name; `__Host-` prefixed when secure cookies are enabled. */
+export const oauthVerifierCookieName = (config: ResolvedCredExpressConfig): string =>
+  config.cookies.secure ? `__Host-${OAUTH_CODE_VERIFIER_COOKIE}` : OAUTH_CODE_VERIFIER_COOKIE;
 
 export interface AuthTokens {
   accessToken: string;
@@ -118,36 +135,35 @@ export const setAuthCookies = (
   config: ResolvedCredExpressConfig
 ): void => {
   const sameSite = config.cookies.sameSite;
+  const accessName = config.cookies.accessTokenName;
+  const refreshName = config.cookies.refreshTokenName;
 
-  res.cookie(config.cookies.accessTokenName, tokens.accessToken, {
-    ...commonOptions(config, sameSite),
-    path: config.cookies.accessTokenPath,
+  res.cookie(accessName, tokens.accessToken, {
+    ...commonOptions(config, sameSite, accessName),
+    path: cookiePathFor(accessName, config.cookies.accessTokenPath),
     maxAge: config.cookies.accessTokenMaxAgeMs
   });
 
-  res.cookie(
-    config.cookies.refreshTokenName,
-    encryptRefreshTokenForCookie(tokens.refreshToken, config),
-    {
-      ...commonOptions(config, sameSite),
-      path: authCookiePath(config.basePath),
-      maxAge: config.cookies.refreshTokenMaxAgeMs
-    }
-  );
+  res.cookie(refreshName, encryptRefreshTokenForCookie(tokens.refreshToken, config), {
+    ...commonOptions(config, sameSite, refreshName),
+    path: cookiePathFor(refreshName, authCookiePath(config.basePath)),
+    maxAge: config.cookies.refreshTokenMaxAgeMs
+  });
 };
 
 /** Clears both auth cookies using the same paths/domain used when setting them. */
 export const clearAuthCookies = (res: Response, config: ResolvedCredExpressConfig): void => {
-  const options = commonOptions(config, config.cookies.sameSite);
+  const accessName = config.cookies.accessTokenName;
+  const refreshName = config.cookies.refreshTokenName;
 
-  res.clearCookie(config.cookies.accessTokenName, {
-    ...options,
-    path: config.cookies.accessTokenPath
+  res.clearCookie(accessName, {
+    ...commonOptions(config, config.cookies.sameSite, accessName),
+    path: cookiePathFor(accessName, config.cookies.accessTokenPath)
   });
 
-  res.clearCookie(config.cookies.refreshTokenName, {
-    ...options,
-    path: authCookiePath(config.basePath)
+  res.clearCookie(refreshName, {
+    ...commonOptions(config, config.cookies.sameSite, refreshName),
+    path: cookiePathFor(refreshName, authCookiePath(config.basePath))
   });
 };
 
@@ -156,20 +172,22 @@ export const setOAuthStateCookie = (
   state: string,
   config: ResolvedCredExpressConfig
 ): void => {
-  res.cookie(OAUTH_STATE_COOKIE, state, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthStateCookieName(config);
+  res.cookie(name, state, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
     secure: config.cookies.secure,
-    path: authCookiePath(config.basePath),
+    path: cookiePathFor(name, authCookiePath(config.basePath)),
     maxAge: OAUTH_STATE_TTL_MS
   });
 };
 
 export const clearOAuthStateCookie = (res: Response, config: ResolvedCredExpressConfig): void => {
-  res.clearCookie(OAUTH_STATE_COOKIE, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthStateCookieName(config);
+  res.clearCookie(name, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
-    path: authCookiePath(config.basePath)
+    path: cookiePathFor(name, authCookiePath(config.basePath))
   });
 };
 
@@ -178,11 +196,12 @@ export const setOAuthVerifierCookie = (
   verifier: string,
   config: ResolvedCredExpressConfig
 ): void => {
-  res.cookie(OAUTH_CODE_VERIFIER_COOKIE, verifier, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthVerifierCookieName(config);
+  res.cookie(name, verifier, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
     secure: config.cookies.secure,
-    path: authCookiePath(config.basePath),
+    path: cookiePathFor(name, authCookiePath(config.basePath)),
     maxAge: OAUTH_STATE_TTL_MS
   });
 };
@@ -191,10 +210,11 @@ export const clearOAuthVerifierCookie = (
   res: Response,
   config: ResolvedCredExpressConfig
 ): void => {
-  res.clearCookie(OAUTH_CODE_VERIFIER_COOKIE, {
-    ...commonOptions(config, 'lax'),
+  const name = oauthVerifierCookieName(config);
+  res.clearCookie(name, {
+    ...commonOptions(config, 'lax', name),
     httpOnly: true,
-    path: authCookiePath(config.basePath)
+    path: cookiePathFor(name, authCookiePath(config.basePath))
   });
 };
 
@@ -202,7 +222,7 @@ export const readRefreshTokenCookie = (
   req: Request,
   config: ResolvedCredExpressConfig
 ): string | null => {
-  const encoded = req.cookies?.[config.cookies.refreshTokenName];
-  if (typeof encoded !== 'string' || encoded.length === 0) return null;
+  const encoded = readCookie(req, config.cookies.refreshTokenName);
+  if (encoded === undefined || encoded.length === 0) return null;
   return decryptRefreshTokenFromCookie(encoded, config);
 };

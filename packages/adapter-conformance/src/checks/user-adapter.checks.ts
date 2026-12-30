@@ -10,6 +10,7 @@ import {
   assertDeepEqual,
   assertDuplicateKeyError,
   assertEqual,
+  assertRejects,
   createCheck,
   randomOpaqueId,
   runChecks,
@@ -278,7 +279,8 @@ export const createUserAdapterConformanceChecks = (
       const attempts = Array.from({ length: 8 }, (_, index) =>
         adapter.findOneAndUpdate(
           { id: created.id, verificationToken: token },
-          { verificationToken: null, bio: `claimed-${index}` }
+          { verificationToken: null, bio: `claimed-${index}` },
+          { includeSensitive: true }
         )
       );
 
@@ -293,7 +295,7 @@ export const createUserAdapterConformanceChecks = (
       assertEqual(winners[0].verificationToken, null, 'the winning update must be returned');
       assertEqual(winners[0].id, created.id, 'the winner must be the matching user');
 
-      const stored = await adapter.findOne({ id: created.id });
+      const stored = await adapter.findOne({ id: created.id }, { includeSensitive: true });
       assertEqual(stored?.bio, winners[0].bio, 'the winning update must be persisted');
       assertEqual(stored?.verificationToken, null, 'the claimed condition field must be cleared');
 
@@ -398,6 +400,76 @@ export const createUserAdapterConformanceChecks = (
           `${marker}-$ne`,
           'non-matching operator conditions must not modify the user'
         );
+      }
+    ),
+
+    createCheck(
+      'user',
+      'omits sensitive fields by default and returns them with includeSensitive',
+      reset,
+      async () => {
+        const id = uniqueId();
+        const token = `sensitive-token-${id}`;
+        const userInput = input(id, { verificationToken: token });
+        const created = await adapter.create(userInput);
+        const createdRecord = created as unknown as Record<string, unknown>;
+
+        assert(!('password' in createdRecord), 'create() must omit password hashes by default');
+        assert(
+          !('verificationToken' in createdRecord),
+          'create() must omit verification tokens by default'
+        );
+
+        const found = await adapter.findOne({ id: created.id });
+        assert(found !== null, 'findOne() must find a created user');
+        const foundRecord = found as unknown as Record<string, unknown>;
+        assert(!('password' in foundRecord), 'findOne() must omit password hashes by default');
+        assert(
+          !('verificationToken' in foundRecord),
+          'findOne() must omit verification tokens by default'
+        );
+
+        const sensitive = await adapter.findOne({ id: created.id }, { includeSensitive: true });
+        assertEqual(
+          sensitive?.password,
+          userInput.password,
+          'includeSensitive must return the stored password hash'
+        );
+        assertEqual(
+          sensitive?.verificationToken,
+          token,
+          'includeSensitive must return the stored verification token'
+        );
+      }
+    ),
+
+    createCheck(
+      'user',
+      'fails closed on empty filters unless allowEmptyFilter is set',
+      reset,
+      async () => {
+        const created = await adapter.create(input(uniqueId()));
+
+        await assertRejects(() => adapter.findOne({}), 'findOne({}) must reject');
+        await assertRejects(
+          () => adapter.findOneAndUpdate({}, { bio: 'empty-update' }),
+          'findOneAndUpdate({}) must reject'
+        );
+
+        const found = await adapter.findOne({}, { allowEmptyFilter: true });
+        assertEqual(found?.id, created.id, 'findOne() must match when the empty filter is allowed');
+
+        const updated = await adapter.findOneAndUpdate(
+          {},
+          { bio: 'allowed-update' },
+          { allowEmptyFilter: true }
+        );
+        assertEqual(
+          updated?.id,
+          created.id,
+          'findOneAndUpdate() must allow an opted-in empty filter'
+        );
+        assertEqual(updated?.bio, 'allowed-update', 'the opted-in update must be persisted');
       }
     )
   ];

@@ -7,6 +7,11 @@ audit logs — that implement those contracts against MongoDB.
 - **ESM-only**, typed, and built with `tsdown`.
 - **One runtime dependency**, `@cred-kit/core`, plus `mongoose` as a peer dependency
   supplied by the host application.
+- **Fail-closed filters and safe writes by default.** Filters reject unsafe fields,
+  unsupported values, and empty filters unless a caller explicitly opts in; writes
+  copy only allowlisted fields. Sensitive fields (`password`, verification/reset
+  tokens, refresh-token hashes) are `select: false` and omitted unless requested
+  with `includeSensitive: true`.
 - Models are registered on a connection, not globally, so multiple connections
   (application, tests, workers) can coexist in one process. Existing host models
   with a colliding name are rejected unless they carry the cred-kit schema marker.
@@ -153,6 +158,7 @@ interface MongooseStorage {
   refreshToken: RefreshTokenDatabaseAdapter;
   auditLogs: AuditDatabaseAdapter;
   ready: () => Promise<void>;
+  ping: () => Promise<void>;
   close: () => Promise<void>;
 }
 ```
@@ -163,6 +169,7 @@ interface MongooseStorage {
 | `refreshToken` | Refresh-token storage adapter. |
 | `auditLogs` | Audit-log storage adapter. Note the plural name. |
 | `ready()` | Awaits `connection.asPromise()` and then `Promise.all([UserModel.init(), RefreshTokenModel.init(), AuditLogModel.init()])`. Resolves only after the connection and every model's indexes exist; rejects if the connection or index initialization fails. |
+| `ping()` | Runs MongoDB's `admin().ping()` against the underlying connection. Rejects with `mongooseStorage: MongoDB connection is not ready` when the connection is not open. Used by the Express health check. |
 | `close()` | Closes the connection **only** when it was created from `uri`. With a supplied `connection`, it does nothing. |
 
 The package root exports only `mongooseStorage`, the `MongooseStorage`
@@ -187,13 +194,13 @@ Implements `UserDatabaseAdapter`.
 
 | Method | Behavior |
 |---|---|
-| `findOne(filter)` | Finds one user. Drops `undefined` values, maps `id` to `_id`, queries with `strictQuery: false`, and applies the `en` strength-2 collation so username lookups are case-insensitive. An empty filter (or one containing only `undefined`) becomes `{}` and matches the first document. |
-| `create(input)` | Copies only the adapter's writable user-field allowlist into a new user document and saves it. The schema's pre-save hook applies. Duplicate unique keys become `DuplicateKeyError`. |
+| `findOne(filter, options?)` | Finds one user. Drops `undefined` values, maps `id` to `_id`, queries with `strictQuery: false`, and applies the `en` strength-2 collation so username lookups are case-insensitive. Rejects empty/all-`undefined` filters unless `options.allowEmptyFilter` is `true`. Rejects unsafe filter fields (`$` prefix, `.`, NUL) and non-scalar values (including operator objects). Sensitive fields are omitted unless `options.includeSensitive` is `true`. |
+| `create(input)` | Copies only the adapter's writable user-field allowlist into a new user document and saves it. The schema's pre-save hook applies. Duplicate unique keys become `DuplicateKeyError`. Sensitive fields are omitted from the returned user. |
 | `delete(id)` | Deletes the document whose `_id` matches `id`. Missing documents are not an error; a malformed id rejects with Mongoose's cast error. |
-| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true`. Copies only the writable-field allowlist, strips `id`, `createdAt`, and `updatedAt`, and writes `password` only when it is a non-empty string. Duplicate unique keys become `DuplicateKeyError`. |
-| `findOneByTwoConditions(filter1, filter2)` | Returns the first user matching either non-empty filter (`$or`), with `id` mapped to `_id` in each. If both filters are empty after dropping `undefined`, returns `null`. |
+| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true`. Copies only the writable-field allowlist, strips `id`, `createdAt`, and `updatedAt`, and writes `password` only when it is a non-empty string. Duplicate unique keys become `DuplicateKeyError`. Sensitive fields are omitted from the returned user. |
+| `findOneByTwoConditions(filter1, filter2)` | Returns the first user matching either non-empty filter (`$or`), with `id` mapped to `_id` in each and filters validated the same way as `findOne`. If both filters are empty after dropping `undefined`, returns `null`. Sensitive fields are omitted. |
 | `incrementLoginAttempts(id)` | Atomically increments `loginAttempts` (`$inc`) and returns the new value. Returns `0` when the user does not exist. |
-| `findOneAndUpdate(condition, updates)` | Atomic conditional update. Maps `id` to `_id`, drops `undefined` values, passes comparison operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, …) through untouched, uses the writable-field allowlist, and runs validators. The schema also rejects empty/null password updates in its `findOneAndUpdate`/`updateOne`/`updateMany` pre-hook. An empty condition becomes `{}` and updates the first matching document; returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. |
+| `findOneAndUpdate(condition, updates, options?)` | Atomic conditional update. Maps `id` to `_id`, drops `undefined` values, allows only the whitelisted comparison operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`) with scalar/Date operands, uses the writable-field allowlist, and runs validators. Rejects empty conditions unless `options.allowEmptyFilter` is `true`. The schema also rejects empty/null password updates in its `findOneAndUpdate`/`updateOne`/`updateMany` pre-hook. Returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. Sensitive fields are omitted unless `options.includeSensitive` is `true`. |
 
 ### `storage.refreshToken`
 
@@ -201,12 +208,12 @@ Implements `RefreshTokenDatabaseAdapter`.
 
 | Method | Behavior |
 |---|---|
-| `findOne(filter)` | Finds one token. Drops `undefined` values and queries with `strictQuery: false`. An empty filter becomes `{}` and matches the first document. |
-| `create(token)` | Inserts a token with `strict: false`. Duplicate unique keys (`token`, `lookupId`) become `DuplicateKeyError`. |
+| `findOne(filter, options?)` | Finds one token. Drops `undefined` values and queries with `strictQuery: false`. Rejects empty/all-`undefined` filters unless `options.allowEmptyFilter` is `true`, and rejects unsafe fields or non-scalar values. `token` and `successorToken` are omitted unless `options.includeSensitive` is `true`. |
+| `create(token)` | Inserts a token using the writable-field allowlist. Duplicate unique keys (`token`, `lookupId`) become `DuplicateKeyError`. Sensitive fields are omitted from the returned token. |
 | `delete(token)` | Deletes one document matching `{ token }` — the token hash value, not the document id. Missing documents are not an error. |
-| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true` and `strict: false`. Strips `id`, `createdAt`, and `updatedAt`. Duplicate unique keys become `DuplicateKeyError`. |
-| `findOneAndUpdate(condition, updates)` | Atomic compare-and-set: only the caller whose condition matches receives the document. Both the condition and the update are sanitized. An empty condition matches the first document; returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. |
-| `deleteMany(filter)` | Deletes every matching token. Drops `undefined` values, then throws `Error('deleteMany requires at least one filter field')` when the remaining filter is empty, so it cannot be used to wipe the collection accidentally. |
+| `update(id, updates)` | Partial `$set` update by `_id` with `runValidators: true` and `strict: false`. Copies only writable fields, strips `id`, `createdAt`, and `updatedAt`, and omits sensitive fields from the returned token. Duplicate unique keys become `DuplicateKeyError`. |
+| `findOneAndUpdate(condition, updates, options?)` | Atomic compare-and-set: only the caller whose condition matches receives the document. Both the condition and the update are sanitized; operator objects are not accepted in the condition. Rejects an empty condition unless `options.allowEmptyFilter` is `true`; returns `null` when nothing matches. Duplicate unique keys become `DuplicateKeyError`. Sensitive fields are omitted unless `options.includeSensitive` is `true`. |
+| `deleteMany(filter, options?)` | Deletes every matching token after sanitizing the filter. Rejects an empty/all-`undefined` filter unless `options.allowEmptyFilter` is `true`, so it cannot be used to wipe the collection accidentally. |
 
 ### `storage.auditLogs`
 
@@ -214,10 +221,10 @@ Implements `AuditDatabaseAdapter`.
 
 | Method | Behavior |
 |---|---|
-| `create(entry)` | Inserts an audit entry and returns it. No duplicate-key translation. |
-| `find(filter, options)` | Returns entries newest first (`createdAt: -1`, then `_id: -1` as a tie-breaker), applying `options.skip` and `options.limit`. Only `filter.user` is applied; an undefined `user` means no filter. |
-| `count(filter)` | Counts entries, applying only `filter.user`. |
-| `deleteMany(filter)` | Deletes entries matching `filter.user` (the only filter field applied). An undefined `user` becomes `{}`, which deletes all audit logs; core uses `deleteMany({ user })` during account deletion. |
+| `create(entry)` | Inserts an audit entry using the writable-field allowlist and returns it. No duplicate-key translation. |
+| `find(filter, options)` | Returns entries newest first (`createdAt: -1`, then `_id: -1` as a tie-breaker), applying `options.skip` and `options.limit`. Only `filter.user` (string or `null`) is accepted; an empty filter or missing `user` requires `options.allowEmptyFilter: true`. |
+| `count(filter, options?)` | Counts entries, accepting only `filter.user`; empty filters require `options.allowEmptyFilter: true`. |
+| `deleteMany(filter, options?)` | Deletes entries matching `filter.user` (the only accepted filter field). Rejects empty filters unless `options.allowEmptyFilter: true`; `{ user: null }` deletes anonymous/system entries, and `{ user }` deletes a specific user's logs during account deletion. |
 
 Pagination normalization in `find`:
 
@@ -236,7 +243,7 @@ Schemas live in `src/models` and are compiled per connection. All schemas use
 |---|---|---|
 | `username` | String | Required; 3–30 characters matching `/^[a-z0-9_.-]{3,30}$/` |
 | `email` | String | Required, unique |
-| `password` | String | Optional at the schema level; the pre-save hook requires it for `provider: 'local'` |
+| `password` | String | Optional at the schema level; the pre-save hook requires it for `provider: 'local'`; `select: false` |
 | `bio` | String | Optional |
 | `phoneNumber` | String | Optional |
 | `gender` | String | `male \| female \| other \| null`, default `null` |
@@ -246,12 +253,12 @@ Schemas live in `src/models` and are compiled per connection. All schemas use
 | `verificationSendCount` | Number | Default `0`, minimum `0`; hourly resend cap counter |
 | `verificationSendWindowAt` | Date | Default `null`; start of the hourly resend window |
 | `unverifiedExpiresAt` | Date | Default `null`; TTL expiration for unverified accounts |
-| `verificationToken` | String | Default `null` |
+| `verificationToken` | String | Default `null`; `select: false` |
 | `verificationTokenExpires` | Date | Default `null` |
-| `verificationTokenLookup` | String | Default `null` |
-| `resetPasswordToken` | String | Default `null` |
+| `verificationTokenLookup` | String | Default `null`; `select: false` |
+| `resetPasswordToken` | String | Default `null`; `select: false` |
 | `resetPasswordExpires` | Date | Default `null` |
-| `resetPasswordTokenLookup` | String | Default `null` |
+| `resetPasswordTokenLookup` | String | Default `null`; `select: false` |
 | `resetPasswordSentAt` | Date | Default `null`; drives the password-reset cooldown |
 | `resetPasswordSendCount` | Number | Default `0`, minimum `0`; hourly reset cap counter |
 | `resetPasswordSendWindowAt` | Date | Default `null`; start of the hourly reset window |
@@ -293,13 +300,15 @@ Legacy documents without `tokenVersion` are mapped to version `0` when read.
 
 | Field | Type | Default / constraint |
 |---|---|---|
-| `token` | String | Required, unique (stored hash) |
+| `token` | String | Required, unique (stored hash); `select: false` |
 | `lookupId` | String | Default `null`; unique partial index for string values |
 | `user` | ObjectId | Required, `ref: 'User'` |
 | `family` | String | Required |
 | `expiresAt` | Date | Required |
 | `consumed` | Boolean | Default `false` |
 | `tokenVersion` | Number | Default `null`; user token version bound to the session |
+| `rotatedAt` | Date | Default `null`; when the token was claimed during rotation |
+| `successorToken` | String | Default `null`; encrypted successor written during rotation; `select: false` |
 
 Indexes:
 
@@ -379,8 +388,9 @@ The adapters expose single-document atomic operations:
 
 - `refreshToken.findOneAndUpdate` is an atomic compare-and-set, so only one
   caller can consume a given token state.
-- `refreshToken.findOneAndUpdate` and `user.findOneAndUpdate` sanitize input but
-  send it to MongoDB as one operation.
+- `refreshToken.findOneAndUpdate` and `user.findOneAndUpdate` sanitize input,
+  reject unsafe/empty conditions unless `allowEmptyFilter` is passed, and send
+  the operation to MongoDB atomically.
 - `user.incrementLoginAttempts` uses `$inc` and returns the resulting counter.
 - There are no cross-collection transactions: refresh-token rotation claims one
   token atomically and creates the successor as a separate write; callers are
@@ -409,6 +419,17 @@ declares no unique indexes.
 - `user.create`, `user.update`, and `user.findOneAndUpdate` copy only the
   adapter's writable user-field allowlist, so unexpected input (including
   prototype-polluting or schema-extension keys) cannot reach the database.
+- Filter fields starting with `$`, containing `.`, or containing NUL are
+  rejected. Filter values must be scalars or `Date`s; the five comparison
+  operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`) are accepted only on
+  `user.findOneAndUpdate` conditions. Empty filters fail closed unless the
+  adapter read option `allowEmptyFilter: true` is passed.
+- Sensitive fields use Mongoose `select: false`: user `password`,
+  `verificationToken`, `verificationTokenLookup`, `resetPasswordToken`, and
+  `resetPasswordTokenLookup`; refresh-token `token` and `successorToken`.
+  Adapter reads strip them unless the caller opts in with
+  `{ includeSensitive: true }` (core does this only where a secret or credential
+  must be verified).
 - A user's `password` is written only when the update contains a non-empty
   string. Empty strings, `null`, and `undefined` are dropped, and the schema's
   update pre-hooks also reject empty/null password updates, so an update cannot
@@ -441,21 +462,22 @@ Mongoose schema:
 These behaviors follow from the current implementation and are worth knowing
 before relying on the adapters:
 
-- Empty user/refresh-token filters are not rejected. `user.findOne`,
-  `user.findOneAndUpdate`, `refreshToken.findOne`, and
-  `refreshToken.findOneAndUpdate` treat `{}` (or an all-`undefined` filter) as
-  "match the first document". Only `refreshToken.deleteMany` rejects an empty
-  filter; `user.findOneByTwoConditions` returns `null` when both conditions are
-  empty.
+- Empty user/refresh-token/audit filters fail closed: `findOne`,
+  `findOneAndUpdate`, `deleteMany`, `auditLogs.find`, `auditLogs.count`, and
+  `auditLogs.deleteMany` throw unless the caller passes
+  `{ allowEmptyFilter: true }`. `user.findOneByTwoConditions` still returns
+  `null` when both conditions are empty.
 - `user.update` and `refreshToken.update` are typed as returning a document, but
   can resolve to `null` in a concurrent-deletion race.
 - `refreshToken.delete` matches on the `token` hash value, not on `id`.
-- `refreshToken.deleteMany({})` and `refreshToken.deleteMany({ user: undefined })`
-  throw instead of deleting everything. Pass at least one filtered field.
-- `auditLogs.find`, `auditLogs.count`, and `auditLogs.deleteMany` apply only the
-  `user` filter field and ignore `action`, `status`, and date ranges.
-  `auditLogs.deleteMany({})` removes all audit logs; core only calls it with an
-  explicit user id during account deletion.
+- Sensitive fields are absent from returns unless `{ includeSensitive: true }`
+  is passed on `findOne`/`findOneAndUpdate`. `create`/`update` do not return
+  sensitive fields.
+- `auditLogs.find`, `auditLogs.count`, and `auditLogs.deleteMany` accept only the
+  `user` filter field (a string or `null`) and ignore/reject other fields. An
+  empty filter requires `allowEmptyFilter: true`; `{ user: null }` targets
+  anonymous entries and `{ user: id }` targets one user's logs (used during
+  account deletion).
 - `auditLogs.find` treats a limit of `0` as `1`, not as "all".
 - `user` write validators and the update password pre-hook run on
   `create`/`update`/`findOneAndUpdate`; raw host model writes can still bypass
@@ -489,7 +511,10 @@ before relying on the adapters:
 | `Error('mongooseStorage: remote MongoDB connections must enable TLS ...')` | Production `mongodb://` URI targets a non-loopback host without TLS. |
 | `Error('mongooseStorage: insecure TLS options ... are not allowed')` | `mongooseOptions` sets `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, `tlsInsecure`, or `sslValidate: false`. |
 | `Error('cred-kit: model "<name>" already exists on this connection with an incompatible schema; ...')` | A colliding host model lacks the matching `credKitModel` marker. |
-| `Error('deleteMany requires at least one filter field')` | `refreshToken.deleteMany` receives an empty filter or one containing only `undefined` values after sanitization. |
+| `Error('mongo-storage: <operation> requires a non-empty filter (pass allowEmptyFilter to opt in)')` | `findOne`, `findOneAndUpdate`, `deleteMany`, `auditLogs.find`, `auditLogs.count`, or `auditLogs.deleteMany` receives an empty/all-`undefined` filter without `allowEmptyFilter: true`. |
+| `Error('mongo-storage: unsafe filter field "<field>"')` | A filter key starts with `$`, contains `.`, or contains NUL. |
+| `Error('mongo-storage: unsupported filter value for "<field>"')` / `operator objects are not allowed` / `unsupported filter operator` / `invalid operand` | A filter value is not a scalar/Date, uses an operator where none is allowed, uses an operator outside `$gt`/`$gte`/`$lt`/`$lte`/`$ne`, or has a non-scalar operand. |
+| `Error('mongo-storage: unsupported audit filter field "<field>"')` / `audit filter "user" must be a string or null` | Audit listing/count/deletion receives a field other than `user` or invalid `user` value. |
 | `Error('Password is required for local accounts')` | A local user is saved without a password (pre-save hook), or an update sets an empty/non-string password (pre-update hook). |
 | `DuplicateKeyError` | A unique index rejects `user.create`, `user.update`, `user.findOneAndUpdate`, `refreshToken.create`, `refreshToken.update`, or `refreshToken.findOneAndUpdate`. |
 | `ValidationError` | Mongoose schema validation rejects a create/update (for example an invalid enum, invalid username, missing required field, or failed `runValidators`). |
@@ -552,7 +577,7 @@ Run these from `packages/mongo-storage`, or from the repository root with
 | `pnpm test` | Runs the Vitest suite once (`vitest run`). |
 | `pnpm test:watch` | Runs Vitest in watch mode. |
 
-The suite currently contains **213 tests across 10 files**. It uses
+The suite currently contains **228 tests across 10 files**. It uses
 `mongodb-memory-server`, so the first run downloads a MongoDB binary. Files run
 serially. The suite also runs `@cred-kit/adapter-conformance` against the bundled
 adapters to prove they satisfy core's storage contract, including atomic

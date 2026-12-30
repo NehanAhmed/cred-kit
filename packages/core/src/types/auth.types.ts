@@ -90,6 +90,12 @@ export interface JWTPayload {
   username: string;
   tokenType: 'access' | 'refresh';
   tokenVersion: number;
+  /** Unique token id (jsonwebtoken `jwtid`). */
+  jti: string;
+  /** Issuer claim (jsonwebtoken `issuer`). */
+  iss: string;
+  /** Audience claim (jsonwebtoken `audience`). */
+  aud: string | string[];
   iat?: number;
   exp?: number;
 }
@@ -112,6 +118,10 @@ export interface RefreshToken {
   consumed: boolean;
   /** User token version in force when this token was issued. */
   tokenVersion?: number;
+  /** Encrypted successor raw token returned during the rotation grace window. */
+  successorToken?: string | null;
+  /** When this token was consumed/rotated (drives the grace window). */
+  rotatedAt?: Date | null;
 }
 
 /** @deprecated Use `PublicUser`; kept as an alias for existing imports. */

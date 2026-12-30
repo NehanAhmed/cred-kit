@@ -3,6 +3,7 @@ import { createEmailAdapter, type EmailSender, type OutboundEmail } from './emai
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 const BACKEND_URL = 'https://api.example.com';
@@ -266,6 +267,69 @@ describe('createEmailAdapter', () => {
     ]);
     expect(sent[3].html).toContain('1.2.3.4');
     expect(sent[3].html).toContain('Test Agent');
+  });
+
+  it('sends account-exists, account-locked, and session-revoked notifications', async () => {
+    const { adapter, sent } = buildAdapter();
+    const lockoutUntil = new Date('2026-01-01T00:15:00.000Z');
+
+    await adapter.sendAccountExists?.('user@example.com', { idempotencyKey: 'req-exists' });
+    await adapter.sendAccountLocked?.(
+      'user@example.com',
+      { lockoutUntil },
+      { idempotencyKey: 'req-locked' }
+    );
+    await adapter.sendSessionRevoked?.('user@example.com', { idempotencyKey: 'req-revoked' });
+
+    expect(sent.map((message) => message.subject)).toEqual([
+      'Account Already Exists',
+      'Account Locked',
+      'Sessions Revoked'
+    ]);
+    expect(sent.map((message) => message.idempotencyKey)).toEqual([
+      'req-exists',
+      'req-locked',
+      'req-revoked'
+    ]);
+    expect(sent[0].html).toContain('already exists');
+    expect(sent[1].html).toContain(lockoutUntil.toISOString());
+    expect(sent[2].html).toContain('refresh token');
+  });
+
+  it('rejects plain HTTP BACKEND_URL in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const { send } = createCapturingSender();
+
+    expect(() =>
+      createEmailAdapter(send, { EMAIL_FROM, BACKEND_URL: 'http://api.example.com' })
+    ).toThrow(/https/);
+  });
+
+  it('rejects plain HTTP reset URLs in production, including loopback', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const { adapter, sent } = buildAdapter();
+
+    await expect(
+      adapter.sendPasswordReset(
+        'user@example.com',
+        'http://localhost:3000/reset-password#token=reset-token'
+      )
+    ).rejects.toThrow(/https/);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('allows loopback HTTP links outside production', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    const { adapter, sent } = buildAdapter({ BACKEND_URL: 'http://localhost:4000' });
+
+    await adapter.sendEmailVerification('user@example.com', 'raw-token');
+    await adapter.sendPasswordReset(
+      'user@example.com',
+      'http://localhost:3000/reset-password#token=reset-token'
+    );
+
+    expect(sent[0].html).toContain('http://localhost:4000/api/auth/verify-email/raw-token');
+    expect(sent[1].html).toContain('http://localhost:3000/reset-password#token=reset-token');
   });
 
   it('derives the displayed reset expiry from resetTokenTtlMs', async () => {

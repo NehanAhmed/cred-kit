@@ -13,7 +13,7 @@ import {
   type UserDatabaseAdapter
 } from '@cred-kit/core';
 
-export const TEST_JWT_SECRET = 'test-jwt-secret-0123456789abcdef-0123456789abcdef';
+export const TEST_JWT_SECRET = '9f4c2a7b1e6d8c3f5a0b7e2d9c4f1a6b8e3d0c5f7a2b9e4d1c6f8a3b0e5d7c2f';
 
 /** Matches a record against the filter forms core's services use. */
 export const matchesFilter = (record: unknown, filter: unknown): boolean => {

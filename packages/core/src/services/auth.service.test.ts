@@ -104,7 +104,7 @@ describe('register', () => {
     });
   });
 
-  it('throws USER_EXISTS and does nothing else when the user already exists', async () => {
+  it('returns a neutral success and does not create a duplicate when the user already exists', async () => {
     await register(validInput, { userDatabase: deps.users, email: deps.email });
     deps.email.verifications.length = 0;
 
@@ -114,13 +114,11 @@ describe('register', () => {
         email: deps.email,
         auditDatabase: deps.audit
       })
-    ).rejects.toMatchObject({
-      code: 'USER_EXISTS',
-      statusCode: 400
-    });
+    ).resolves.toBeUndefined();
 
     expect(deps.users.users).toHaveLength(1);
     expect(deps.email.verifications).toHaveLength(0);
+    expect(deps.email.accountExists).toEqual([expect.objectContaining({ to: 'john@example.com' })]);
     expect(deps.audit.logs).toEqual([
       expect.objectContaining({
         action: 'register',
@@ -142,14 +140,21 @@ describe('register', () => {
         { ...validInput, email: 'other@example.com' },
         { userDatabase: deps.users, email: deps.email }
       )
-    ).rejects.toMatchObject({ code: 'USER_EXISTS' });
+    ).resolves.toBeUndefined();
+    expect(deps.users.users).toHaveLength(1);
+    expect(deps.email.accountExists).toEqual([
+      expect.objectContaining({ to: 'other@example.com' })
+    ]);
   });
 
-  it('throws an AuthError instance', async () => {
-    await register(validInput, { userDatabase: deps.users, email: deps.email });
+  it('throws an AuthError instance for invalid registration input', async () => {
     await expect(
-      register(validInput, { userDatabase: deps.users, email: deps.email })
+      register(
+        { ...validInput, email: { $ne: null } as unknown as string },
+        { userDatabase: deps.users, email: deps.email }
+      )
     ).rejects.toBeInstanceOf(AuthError);
+    expect(deps.users.users).toHaveLength(0);
   });
 
   it('throws USER_CREATION_FAILED when the adapter returns nothing', async () => {
@@ -164,7 +169,7 @@ describe('register', () => {
     expect(deps.email.verifications).toHaveLength(0);
   });
 
-  it('maps a unique-index race lost after the pre-check to USER_EXISTS', async () => {
+  it('handles a unique-index race lost after the pre-check neutrally', async () => {
     const createSpy = vi
       .spyOn(deps.users, 'create')
       .mockRejectedValue(new DuplicateKeyError('email'));
@@ -176,12 +181,14 @@ describe('register', () => {
           email: deps.email,
           auditDatabase: deps.audit
         })
-      ).rejects.toMatchObject({ code: 'USER_EXISTS', statusCode: 400 });
+      ).resolves.toBeUndefined();
     } finally {
       createSpy.mockRestore();
     }
 
+    expect(deps.users.users).toHaveLength(0);
     expect(deps.email.verifications).toHaveLength(0);
+    expect(deps.email.accountExists).toEqual([expect.objectContaining({ to: 'john@example.com' })]);
     expect(deps.audit.logs).toEqual([
       expect.objectContaining({
         action: 'register',
@@ -220,29 +227,35 @@ describe('register', () => {
         email: deps.email,
         auditDatabase: deps.audit
       })
-    ).rejects.toMatchObject({
-      code: 'EMAIL_SEND_FAILED',
-      statusCode: 500
-    });
+    ).resolves.toBeUndefined();
 
-    expect(deps.users.users).toHaveLength(1);
-    expect(deps.users.users[0]).toMatchObject({
-      email: 'john@example.com',
-      isVerified: false,
-      verificationSentAt: null
+    await vi.waitFor(() => {
+      expect(deps.users.users).toHaveLength(1);
+      expect(deps.users.users[0]).toMatchObject({
+        email: 'john@example.com',
+        isVerified: false,
+        verificationSentAt: null
+      });
+      expect(deps.audit.logs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            user: deps.users.users[0].id,
+            action: 'register',
+            status: 'success'
+          }),
+          expect.objectContaining({
+            user: deps.users.users[0].id,
+            action: 'register',
+            status: 'failure',
+            metadata: {
+              reason: 'Failed to send verification email',
+              emailHash: hashAuditIdentifier('john@example.com')
+            }
+          })
+        ])
+      );
     });
     expect(deps.users.deletedCalls).toEqual([]);
-    expect(deps.audit.logs).toEqual([
-      expect.objectContaining({
-        user: deps.users.users[0].id,
-        action: 'register',
-        status: 'failure',
-        metadata: {
-          reason: 'Failed to send verification email',
-          emailHash: hashAuditIdentifier('john@example.com')
-        }
-      })
-    ]);
 
     // The pending registration remains recoverable via resend-verification.
     deps.email.verificationFails = false;
@@ -252,7 +265,9 @@ describe('register', () => {
       {},
       { verificationResendCooldownMs: 60_000 }
     );
-    expect(deps.email.verifications).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(deps.email.verifications).toHaveLength(1);
+    });
   });
 
   it('reclaims an expired unverified account instead of blocking the address forever', async () => {
@@ -286,13 +301,16 @@ describe('register', () => {
 
     await expect(
       register(validInput, { userDatabase: deps.users, email: deps.email })
-    ).rejects.toMatchObject({ code: 'USER_EXISTS' });
+    ).resolves.toBeUndefined();
+    expect(deps.users.users).toHaveLength(1);
 
     user.isVerified = true;
     user.unverifiedExpiresAt = new Date(Date.now() - 60_000);
     await expect(
       register(validInput, { userDatabase: deps.users, email: deps.email })
-    ).rejects.toMatchObject({ code: 'USER_EXISTS' });
+    ).resolves.toBeUndefined();
+    expect(deps.users.users).toHaveLength(1);
+    expect(deps.email.accountExists).toHaveLength(2);
   });
 
   it('reclaims an expired username reservation when the email is new', async () => {
@@ -512,31 +530,30 @@ describe('login', () => {
     expect(user.lockoutUntil!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it('returns the same invalid-credentials error for a locked account, even with the right password', async () => {
+  it('keeps a wrong password generic while locked and lets the correct password clear the lock', async () => {
     for (let i = 0; i < 5; i++) {
       await login({ email: 'test@example.com', password: 'WrongPass1' }, loginDeps(), {
         jwtSecret: TEST_JWT_SECRET
       }).catch(() => {});
     }
+    const lockedUntil = deps.users.users.find((u) => u.id === userId)!.lockoutUntil!.getTime();
 
-    for (const candidate of ['WrongPass1', password]) {
-      await expect(
-        login({ email: 'test@example.com', password: candidate }, loginDeps(), {
-          jwtSecret: TEST_JWT_SECRET
-        })
-      ).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS', statusCode: 401 });
-    }
-
-    expect(deps.audit.logs.at(-1)).toEqual(
-      expect.objectContaining({
-        action: 'login',
-        status: 'failure',
-        metadata: {
-          reason: 'Account locked',
-          identifierHash: expect.any(String)
-        }
+    await expect(
+      login({ email: 'test@example.com', password: 'WrongPass1' }, loginDeps(), {
+        jwtSecret: TEST_JWT_SECRET
       })
+    ).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS', statusCode: 401 });
+    expect(deps.users.users.find((u) => u.id === userId)!.lockoutUntil!.getTime()).toBe(
+      lockedUntil
     );
+
+    const result = await login({ email: 'test@example.com', password }, loginDeps(), {
+      jwtSecret: TEST_JWT_SECRET
+    });
+    expect(result.user.id).toBe(userId);
+    const unlocked = deps.users.users.find((u) => u.id === userId)!;
+    expect(unlocked.lockoutUntil).toBeNull();
+    expect(unlocked.loginAttempts).toBe(0);
   });
 
   it('does not disclose provider or verification state when the password is wrong', async () => {
@@ -865,13 +882,30 @@ describe('refresh', () => {
     ]);
   });
 
-  it('detects reuse of a consumed token and revokes the whole family', async () => {
+  it('returns the same successor idempotently when a token is replayed inside the grace window', async () => {
     await seedToken();
-    await refresh({ rawToken }, refreshDeps(), { jwtSecret: TEST_JWT_SECRET });
+    const first = await refresh({ rawToken }, refreshDeps(), { jwtSecret: TEST_JWT_SECRET });
+
+    const replay = await refresh({ rawToken }, refreshDeps(), { jwtSecret: TEST_JWT_SECRET });
+
+    expect(replay.refreshToken).toBe(first.refreshToken);
+    expect(deps.tokens.tokens.filter((t) => !t.consumed)).toHaveLength(1);
+    expect(deps.tokens.tokens).toHaveLength(2);
+  });
+
+  it('detects reuse of a consumed token outside the grace window and revokes the whole family', async () => {
+    await seedToken();
+    await refresh({ rawToken }, refreshDeps(), {
+      jwtSecret: TEST_JWT_SECRET,
+      refreshRotationGraceMs: 0
+    });
     expect(deps.tokens.tokens).toHaveLength(2); // consumed predecessor + successor
 
     await expect(
-      refresh({ rawToken }, refreshDeps(), { jwtSecret: TEST_JWT_SECRET })
+      refresh({ rawToken }, refreshDeps(), {
+        jwtSecret: TEST_JWT_SECRET,
+        refreshRotationGraceMs: 0
+      })
     ).rejects.toMatchObject({ code: 'REFRESH_TOKEN_REUSE_DETECTED', statusCode: 401 });
 
     expect(deps.tokens.tokens).toHaveLength(0);

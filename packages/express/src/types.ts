@@ -16,7 +16,8 @@ export interface CredCoreDeps {
   userDatabase: UserDatabaseAdapter;
   refreshTokenDatabase: RefreshTokenDatabaseAdapter;
   auditDatabase?: AuditDatabaseAdapter;
-  email: EmailAdapter;
+  /** Email adapter. Optional in email-less deployments. */
+  email?: EmailAdapter;
   /** Host logger forwarded to core for best-effort audit/notification errors. */
   logger?: AuditErrorLogger;
 }

@@ -61,6 +61,34 @@ export const accountDeleted = () => {
     `;
 };
 
+export const accountExists = () => {
+  return `
+        <h1>cred-kit</h1>
+        <p>Hi,</p>
+        <p>An account already exists for this email address. If this was you, sign in instead of registering.</p>
+        <p>If you did not request this, you can ignore this message.</p>
+    `;
+};
+
+export const accountLocked = (details: { lockoutUntil?: Date | null } = {}) => {
+  const until = details.lockoutUntil ? ` until ${details.lockoutUntil.toISOString()}` : '';
+  return `
+        <h1>cred-kit</h1>
+        <p>Hi,</p>
+        <p>Multiple failed sign-in attempts were detected for your cred-kit account, so it was temporarily locked${escapeHtml(until)}.</p>
+        <p>You can still sign in with your correct password or reset your password.</p>
+    `;
+};
+
+export const sessionRevoked = () => {
+  return `
+        <h1>cred-kit</h1>
+        <p>Hi,</p>
+        <p>Your cred-kit sessions were revoked because a previously used refresh token was presented again.</p>
+        <p>If this was not you, reset your password immediately.</p>
+    `;
+};
+
 export const newLogin = (details: { ip?: string | null; userAgent?: string | null } = {}) => {
   const lines = [
     '<h1>cred-kit</h1>',

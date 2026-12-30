@@ -18,7 +18,8 @@ const userSchema = new mongoose.Schema(
     },
     password: {
       type: String,
-      required: false
+      required: false,
+      select: false
     },
     bio: {
       type: String,
@@ -61,7 +62,8 @@ const userSchema = new mongoose.Schema(
     },
     verificationToken: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     verificationTokenExpires: {
       type: Date,
@@ -69,11 +71,13 @@ const userSchema = new mongoose.Schema(
     },
     verificationTokenLookup: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     resetPasswordToken: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     resetPasswordExpires: {
       type: Date,
@@ -81,7 +85,8 @@ const userSchema = new mongoose.Schema(
     },
     resetPasswordTokenLookup: {
       type: String,
-      default: null
+      default: null,
+      select: false
     },
     resetPasswordSentAt: {
       type: Date,

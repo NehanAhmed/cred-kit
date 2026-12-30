@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpClient, EmailApiError, type FetchLike, type HttpClientOptions } from './http.js';
 import {
   bodyOf,
@@ -9,6 +9,10 @@ import {
 } from '../__tests__/http-fakes.js';
 
 const API_KEY = 're_secret_key';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const createClient = (
   responses: Array<NextResponse | Error>,
@@ -198,6 +202,18 @@ describe('createHttpClient', () => {
         provider: 'Resend',
         apiKey: API_KEY,
         baseUrl: 'http://api.example.com'
+      })
+    ).toThrow(/https/);
+  });
+
+  it('rejects plain HTTP loopback base URLs in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+
+    expect(() =>
+      createHttpClient({
+        provider: 'Resend',
+        apiKey: API_KEY,
+        baseUrl: 'http://localhost:4000'
       })
     ).toThrow(/https/);
   });

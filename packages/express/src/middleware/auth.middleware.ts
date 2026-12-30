@@ -2,6 +2,7 @@ import {
   assertJwtSecret,
   assertUserAdapterContract,
   verifyAccessToken,
+  type CredConfig,
   type JWTPayload,
   type UserDatabaseAdapter
 } from '@cred-kit/core';
@@ -20,10 +21,14 @@ export type CredSessionVerifier = (payload: JWTPayload) => Promise<boolean>;
 
 /** Options for {@link createAuthGuard}. */
 export interface CredAuthGuardOptions {
-  /** HS256 signing secret used to verify the access token. Must be at least 32 characters. */
+  /** HS256 signing secret used to verify the access token. Must meet core's strength policy. */
   jwtSecret: string;
-  /** Access-token cookie name. Defaults to `token`. */
+  /** Access-token cookie name. Defaults to `token` (use the configured `cookies.accessTokenName`). */
   cookieName?: string;
+  /** Expected token issuer (`iss`). Defaults to core's default `cred-kit`. */
+  jwtIssuer?: string;
+  /** Expected token audience (`aud`). Defaults to core's default `cred-kit`. */
+  jwtAudience?: string;
   /**
    * User adapter used to check that the account still exists, is verified,
    * and has the same `tokenVersion` as the access token.
@@ -57,6 +62,7 @@ const createAuthMiddleware = (
   jwtSecret: string,
   accessTokenCookieName: string,
   verifySession: CredSessionVerifier,
+  verifyConfig: Partial<CredConfig>,
   auditDeps?: SecurityAuditDeps
 ): RequestHandler => {
   return async (req, res, next) => {
@@ -74,7 +80,7 @@ const createAuthMiddleware = (
 
     let payload: JWTPayload;
     try {
-      payload = verifyAccessToken(token, jwtSecret);
+      payload = verifyAccessToken(token, jwtSecret, verifyConfig);
     } catch {
       recordSecurityAudit(req, auditDeps, 'invalid_token', {
         reason: 'Invalid or expired access token',
@@ -121,6 +127,7 @@ export const createRequireAuth = (
     config.jwtSecret,
     config.cookies.accessTokenName,
     createUserDatabaseVerifier(userDatabase),
+    { jwtIssuer: config.core.jwtIssuer, jwtAudience: config.core.jwtAudience },
     auditDeps
   );
 };
@@ -170,7 +177,11 @@ export const createAuthGuard = (options: CredAuthGuardOptions): RequestHandler =
     );
   }
 
-  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession, {
+  const verifyConfig: Partial<CredConfig> = {};
+  if (options.jwtIssuer !== undefined) verifyConfig.jwtIssuer = options.jwtIssuer;
+  if (options.jwtAudience !== undefined) verifyConfig.jwtAudience = options.jwtAudience;
+
+  return createAuthMiddleware(options.jwtSecret, cookieName, verifySession, verifyConfig, {
     auditDatabase: options.auditDatabase,
     logger: options.logger
   });

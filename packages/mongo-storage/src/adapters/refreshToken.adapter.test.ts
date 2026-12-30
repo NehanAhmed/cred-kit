@@ -60,7 +60,7 @@ describe('createRefreshTokenAdapter', () => {
       await expect(adapter.findOne({ token: 'missing' })).resolves.toBeNull();
     });
 
-    it('returns the token contract with a string user reference', async () => {
+    it('returns the token contract without sensitive fields by default', async () => {
       const expiresAt = new Date(Date.now() + sevenDays);
       await adapter.create({
         token: 'hashed-token',
@@ -73,19 +73,31 @@ describe('createRefreshTokenAdapter', () => {
       const found = await adapter.findOne({ token: 'hashed-token' });
 
       expect(found).toMatchObject({
-        token: 'hashed-token',
         user: userOne,
         family: 'family-1',
         consumed: true
       });
+      expect(found).not.toHaveProperty('token');
+      expect(found).not.toHaveProperty('successorToken');
       expect(found?.expiresAt.getTime()).toBe(expiresAt.getTime());
       expect(found).not.toHaveProperty('__v');
+
+      const withSensitive = await adapter.findOne(
+        { token: 'hashed-token' },
+        { includeSensitive: true }
+      );
+      expect(withSensitive).toMatchObject({ token: 'hashed-token' });
     });
 
     it('finds a token by its opaque lookup id', async () => {
       await adapter.create({ ...tokenInput(), lookupId: 'lookup-1' });
 
       await expect(adapter.findOne({ lookupId: 'lookup-1' })).resolves.toMatchObject({
+        lookupId: 'lookup-1'
+      });
+      await expect(
+        adapter.findOne({ lookupId: 'lookup-1' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         lookupId: 'lookup-1',
         token: 'hashed-token'
       });
@@ -105,18 +117,24 @@ describe('createRefreshTokenAdapter', () => {
 
       await expect(
         adapter.findOne({ token: 'hashed-token', family: undefined })
-      ).resolves.toMatchObject({ token: 'hashed-token' });
+      ).resolves.toMatchObject({ family: 'family-1' });
       await expect(adapter.findOne({ token: 'missing', family: undefined })).resolves.toBeNull();
     });
 
     it.each([
       ['an empty filter', {}],
       ['a filter made only of undefined values', { token: undefined, family: undefined }]
-    ])('matches the first document for %s', async (_label, filter) => {
+    ])('fails closed for %s', async (_label, filter) => {
       await adapter.create(tokenInput());
 
-      await expect(adapter.findOne(filter)).resolves.toMatchObject({
-        token: 'hashed-token'
+      await expect(adapter.findOne(filter)).rejects.toThrow(/non-empty filter/);
+    });
+
+    it('allows an empty filter only with explicit opt-in', async () => {
+      await adapter.create(tokenInput());
+
+      await expect(adapter.findOne({}, { allowEmptyFilter: true })).resolves.toMatchObject({
+        family: 'family-1'
       });
     });
   });
@@ -126,11 +144,11 @@ describe('createRefreshTokenAdapter', () => {
       const created = await adapter.create(tokenInput());
 
       expect(created).toMatchObject({
-        token: 'hashed-token',
         user: userOne,
         family: 'family-1',
         consumed: false
       });
+      expect(created).not.toHaveProperty('token');
       expect(created.expiresAt).toBeInstanceOf(Date);
     });
 
@@ -164,7 +182,7 @@ describe('createRefreshTokenAdapter', () => {
     it('persists the opaque lookup id used before hash verification', async () => {
       await adapter.create({ ...tokenInput(), lookupId: 'lookup-1' });
 
-      const raw = await RefreshTokenModel.findOne({ lookupId: 'lookup-1' }).lean();
+      const raw = await RefreshTokenModel.findOne({ lookupId: 'lookup-1' }).select('+token').lean();
 
       expect(raw).toMatchObject({ token: 'hashed-token', lookupId: 'lookup-1' });
     });
@@ -206,7 +224,9 @@ describe('createRefreshTokenAdapter', () => {
       await adapter.delete('token-1');
 
       await expect(adapter.findOne({ token: 'token-1' })).resolves.toBeNull();
-      await expect(adapter.findOne({ token: 'token-2' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 'token-2' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 'token-2'
       });
     });
@@ -227,7 +247,8 @@ describe('createRefreshTokenAdapter', () => {
         expiresAt: nextExpiry
       });
 
-      expect(updated).toMatchObject({ token: 'token-1', consumed: true });
+      expect(updated).toMatchObject({ consumed: true });
+      expect(updated).not.toHaveProperty('token');
       expect(updated.expiresAt.getTime()).toBe(nextExpiry.getTime());
       await expect(adapter.findOne({ token: 'token-1' })).resolves.toMatchObject({
         consumed: true
@@ -316,7 +337,8 @@ describe('createRefreshTokenAdapter', () => {
         { consumed: true }
       );
 
-      expect(claimed).toMatchObject({ token: 'hashed-token', consumed: true });
+      expect(claimed).toMatchObject({ lookupId: 'lookup-1', consumed: true });
+      expect(claimed).not.toHaveProperty('token');
       expect(secondClaim).toBeNull();
     });
 
@@ -398,11 +420,24 @@ describe('createRefreshTokenAdapter', () => {
     it.each([
       ['an empty condition', {}],
       ['a condition made only of undefined values', { token: undefined }]
-    ])('updates the first matching document for %s', async (_label, condition) => {
+    ])('fails closed for %s', async (_label, condition) => {
       await adapter.create(tokenInput());
 
-      await expect(adapter.findOneAndUpdate(condition, { consumed: true })).resolves.toMatchObject({
-        token: 'hashed-token',
+      await expect(adapter.findOneAndUpdate(condition, { consumed: true })).rejects.toThrow(
+        /non-empty filter/
+      );
+      await expect(adapter.findOne({ family: 'family-1' })).resolves.toMatchObject({
+        consumed: false
+      });
+    });
+
+    it('allows an empty condition only with explicit opt-in', async () => {
+      await adapter.create(tokenInput());
+
+      await expect(
+        adapter.findOneAndUpdate({}, { consumed: true }, { allowEmptyFilter: true })
+      ).resolves.toMatchObject({
+        family: 'family-1',
         consumed: true
       });
     });
@@ -440,10 +475,14 @@ describe('createRefreshTokenAdapter', () => {
 
       await expect(adapter.findOne({ token: 't1' })).resolves.toBeNull();
       await expect(adapter.findOne({ token: 't2' })).resolves.toBeNull();
-      await expect(adapter.findOne({ token: 't3' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 't3' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 't3'
       });
-      await expect(adapter.findOne({ token: 't4' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 't4' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 't4'
       });
     });
@@ -455,7 +494,9 @@ describe('createRefreshTokenAdapter', () => {
 
       await expect(adapter.findOne({ token: 't1' })).resolves.toBeNull();
       await expect(adapter.findOne({ token: 't2' })).resolves.toBeNull();
-      await expect(adapter.findOne({ token: 't3' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 't3' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 't3'
       });
       await expect(adapter.findOne({ token: 't4' })).resolves.toBeNull();
@@ -469,7 +510,9 @@ describe('createRefreshTokenAdapter', () => {
       await expect(adapter.findOne({ token: 't1' })).resolves.toBeNull();
       await expect(adapter.findOne({ token: 't2' })).resolves.toBeNull();
       await expect(adapter.findOne({ token: 't3' })).resolves.toBeNull();
-      await expect(adapter.findOne({ token: 't4' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 't4' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 't4'
       });
     });
@@ -479,15 +522,24 @@ describe('createRefreshTokenAdapter', () => {
 
       await adapter.deleteMany({ family: 'unknown-family' });
 
-      await expect(adapter.findOne({ token: 't1' })).resolves.toMatchObject({
+      await expect(
+        adapter.findOne({ token: 't1' }, { includeSensitive: true })
+      ).resolves.toMatchObject({
         token: 't1'
       });
     });
 
     it('rejects an empty filter', async () => {
-      await expect(adapter.deleteMany({})).rejects.toThrow(
-        'deleteMany requires at least one filter field'
-      );
+      await expect(adapter.deleteMany({})).rejects.toThrow(/non-empty filter/);
+      await expect(adapter.deleteMany({ token: undefined })).rejects.toThrow(/non-empty filter/);
+    });
+
+    it('deletes every token only with explicit opt-in', async () => {
+      await seedFamilies();
+
+      await adapter.deleteMany({}, { allowEmptyFilter: true });
+
+      await expect(adapter.findOne({}, { allowEmptyFilter: true })).resolves.toBeNull();
     });
   });
 });

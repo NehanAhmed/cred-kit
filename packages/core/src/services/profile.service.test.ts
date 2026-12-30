@@ -445,7 +445,7 @@ describe('deleteAccount', () => {
     });
 
     await deleteAccount(
-      { userId, ip: '127.0.0.1', userAgent: 'test-agent' },
+      { userId, password: CURRENT_PASSWORD, ip: '127.0.0.1', userAgent: 'test-agent' },
       { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit }
     );
 
@@ -477,7 +477,7 @@ describe('deleteAccount', () => {
     const sendSpy = vi.spyOn(deps.email, 'sendAccountDeleted');
 
     await deleteAccount(
-      { userId, ip: '127.0.0.1', requestId: 'req-del' },
+      { userId, password: CURRENT_PASSWORD, ip: '127.0.0.1', requestId: 'req-del' },
       {
         userDatabase: deps.users,
         refreshTokenDatabase: deps.tokens,
@@ -514,7 +514,7 @@ describe('deleteAccount', () => {
 
     await expect(
       deleteAccount(
-        { userId, requestId: 'req-del-fail' },
+        { userId, password: CURRENT_PASSWORD, requestId: 'req-del-fail' },
         {
           userDatabase: deps.users,
           refreshTokenDatabase: deps.tokens,
@@ -557,7 +557,7 @@ describe('deleteAccount', () => {
     try {
       await expect(
         deleteAccount(
-          { userId },
+          { userId, password: CURRENT_PASSWORD },
           { userDatabase: deps.users, refreshTokenDatabase: deps.tokens, auditDatabase: deps.audit }
         )
       ).rejects.toThrow('delete failed');

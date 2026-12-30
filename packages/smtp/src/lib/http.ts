@@ -65,7 +65,7 @@ export class EmailApiError extends Error {
 }
 
 const HTTP_DEFAULTS = {
-  requestTimeoutMs: 10_000,
+  requestTimeoutMs: 5_000,
   maxAttempts: 3,
   initialDelayMs: 500,
   maxDelayMs: 5_000
@@ -116,10 +116,10 @@ const normalizeBaseUrl = (provider: string, value: string): string => {
   }
 
   if (url.protocol === 'http:') {
-    if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+    if (process.env.NODE_ENV === 'production' || !LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
       throw new EmailApiError(
         provider,
-        `base URL must use https (http is allowed only for localhost test endpoints), received "${url.protocol}"`
+        `base URL must use https (http is allowed only for localhost test endpoints outside production), received "${url.protocol}"`
       );
     }
   } else if (url.protocol !== 'https:') {

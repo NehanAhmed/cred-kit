@@ -11,13 +11,13 @@ Express 5 transport adapter for cred-kit: one mountable router for registration,
 
 `@cred-kit/express` is the Express adapter for cred-kit. It returns an Express `Router` that implements the HTTP endpoints for authentication, profiles, and audit logs. The router owns routing, JSON and cookie parsing, request IDs, origin and CSRF protection, request validation, cookies, redirects, rate limiting, security auditing, and HTTP error mapping.
 
-Authentication logic, token issuance, password and token hashing, refresh-token rotation, and audit writes are delegated to `@cred-kit/core`. When configured with MongoDB and email options, the adapter constructs the official `@cred-kit/mongo-storage` and `@cred-kit/smtp` implementations at startup. It can also accept prebuilt `@cred-kit/core` adapters for another backend.
+Authentication logic, token issuance, password and token hashing, refresh-token rotation, and audit writes are delegated to `@cred-kit/core`. When configured with MongoDB options, the adapter constructs the official `@cred-kit/mongo-storage` implementation at startup; email options build `@cred-kit/smtp` and are optional when `core.requireEmailVerification` is `false`. It can also accept prebuilt `@cred-kit/core` adapters for another backend.
 
 What this package does not do:
 
 - It does not create or start an HTTP server. You mount the returned router in your own Express app.
 - It does not implement storage or email delivery itself. It constructs the sibling adapters or accepts yours.
-- It does not provide CORS, helmet, HTTPS, or `trust proxy` configuration.
+- It does not provide CORS, helmet, or HTTPS; it applies an optional `trustProxy` setting but deployment topology and TLS remain host responsibilities.
 - It does not build email verification or reset links or host your frontend reset page. The bundled `@cred-kit/smtp` adapter builds verification links and core builds direct client password-reset links.
 - Host routes that need authentication should use the exported `createAuthGuard`.
 
@@ -48,18 +48,19 @@ What this package does not do:
 ## Features
 
 - A single `credExpress(config)` factory that returns a mountable Express 5 `Router` with a `close()` method.
-- Registration, login, logout, refresh, email verification, resend-verification, forgot-password, and reset-password routes.
+- Registration (with neutral duplicate-account responses), login, logout, refresh, and email-gated verification, resend-verification, forgot-password, and reset-password routes.
 - Google and GitHub OAuth login and explicit authenticated account-linking routes, implemented with `fetch` and no Passport.
-- Profile read, update, password change, account deletion, and paginated audit-log routes.
-- Startup configuration validation with descriptive errors before any request is served, including storage adapter capability checks, email prefix/TTL agreement, cookie lifetimes and encryption keys, cross-site cookie requirements, and origin derivation.
-- Built-in construction of `@cred-kit/mongo-storage` and `@cred-kit/smtp` from configuration, or injection of prebuilt `@cred-kit/core` adapters; MongoDB startup waits for model index initialization.
+- Profile read, update, password change, account deletion (re-authenticated), and paginated audit-log routes.
+- Startup configuration validation with descriptive errors before any request is served, including storage adapter capability checks, email prefix/TTL agreement, cookie lifetimes/names and encryption keys, cross-site cookie requirements, origin derivation, `trustProxy`, and production guards for HTTPS, secure cookies, shared rate-limit stores, and parent-domain cookies.
+- Built-in construction of `@cred-kit/mongo-storage` and (optionally) `@cred-kit/smtp` from configuration, or injection of prebuilt `@cred-kit/core` adapters; MongoDB and mail packages are loaded only when selected; MongoDB startup waits for model index initialization.
 - Rotating refresh tokens in `httpOnly` cookies encrypted with AES-256-GCM and versioned HKDF keys (explicit `cookieEncryptionKey` or one derived from `jwtSecret`), with key rotation support, session versions checked against the stored user, and cookie clearing when core reports an invalid, expired, or replayed refresh token.
 - Request IDs (`X-Request-Id` accepted when safe, otherwise generated) echoed on responses, JSON envelopes, audit records, logs, and email idempotency keys.
-- Origin/Referer exact-origin checks and double-submit CSRF protection for unsafe requests, with best-effort security auditing of failures.
+- Origin/Referer exact-origin checks and signed, session-bound double-submit CSRF protection for unsafe requests, with best-effort security auditing of failures.
 - Explicit OAuth linking with signed state bound to the signed-in user and provider, plus PKCE S256 state/verifier cookies; no automatic email linking and no provider flip on link.
-- Router-scoped request-ID, `express.json()`, and `cookieParser()` middleware.
+- Router-scoped request-ID, JSON parsing, and strict cookie parsing middleware; route rate limiters run before JSON/cookie parsing.
 - Configurable rate limits with a broad limiter per route group and tighter per-route limiters (13 limiter/store-factory calls including health).
-- JSON success and error envelopes, a single `AuthError` boundary, JSON responses for malformed or oversized request bodies, and `no-store`/`no-referrer` headers on token-bearing routes.
+- JSON success and error envelopes, a single `AuthError` boundary, JSON responses for malformed or oversized request bodies, and `Cache-Control: no-store`, `Pragma: no-cache`, `Vary: Cookie`, and `Referrer-Policy: no-referrer` on every response (JSON written with `res.end` so no ETag is generated).
+- Default readiness health check that pings storage and verifies the bundled mail transport, bounded by a 3-second timeout and cached for 5 seconds.
 - Best-effort security audits for CSRF, origin, rate-limit, invalid-token, authorization, and OAuth-state failures.
 - ESM-only package with bundled TypeScript declarations.
 
@@ -69,23 +70,28 @@ What this package does not do:
 | -------------------- | --------------------------------------------- | --------------------------------------------------------- |
 | Node.js              | `>=22`                                        | `engines.node`; observed tsdown build target `node22.0.0` |
 | Express              | `^5.2.1`                                      | `peerDependencies`; the router uses Express 5             |
-| `@cred-kit/core`     | `0.2.0` in this repository (workspace-linked) | `dependencies`; installed automatically                   |
-| `cookie-parser`      | `^1.4.7`                                      | `peerDependencies`; imported by the router                |
+| `@cred-kit/core`     | `0.2.0` in this repository (workspace-linked) | runtime dependency; installed automatically               |
 | `express-rate-limit` | `^8.5.2`                                      | `peerDependencies`; imported by the middleware            |
-| `mongoose`           | `^9.7.0`                                      | `peerDependencies`; used by the bundled MongoDB adapter   |
-| `nodemailer`         | `^10.5.0`                                     | `peerDependencies`; used by the bundled email adapter     |
+| `mongoose`           | `^9.7.0`                                      | optional peer; required only for bundled MongoDB storage  |
+| `nodemailer`         | `^10.5.0`                                     | optional peer; required only for bundled SMTP email       |
 
-The package is ESM-only (`"type": "module"`, build format `esm`). The published `exports` map has `types`, `import`, and `default` conditions and no CommonJS `require` condition.
+The package is ESM-only (`"type": "module"`, build format `esm`). The published `exports` map has `types`, `import`, and `default` conditions and no CommonJS `require` condition. `cookie-parser` is no longer used; the router parses its own cookies and rejects duplicate cookie names with `400`.
 
 ## Installation
 
 Install the adapter and its peer dependencies:
 
 ```bash
-pnpm add @cred-kit/express express cookie-parser express-rate-limit mongoose nodemailer
+pnpm add @cred-kit/express express express-rate-limit
 ```
 
-`@cred-kit/core`, `@cred-kit/mongo-storage`, and `@cred-kit/smtp` are dependencies of `@cred-kit/express` and are installed automatically. `mongoose` and `nodemailer` are declared peers because the bundled adapters use those libraries. Install all peers in the host application; do not rely on a transitive copy.
+`@cred-kit/core` is a runtime dependency and is installed automatically. `@cred-kit/mongo-storage` and `@cred-kit/smtp` are optional dependencies; add the `mongoose` and `nodemailer` peers when you use the bundled adapters:
+
+```bash
+pnpm add mongoose nodemailer
+```
+
+`@cred-kit/mongo-storage` and `@cred-kit/smtp` are loaded dynamically only when their configuration forms are selected, so custom-adapter hosts do not need them installed.
 
 ## Quick start
 
@@ -134,26 +140,35 @@ The mount path must match the configured `basePath` (default `/api`). See [Mount
 request
   -> mounted cred-kit router
      -> request-ID middleware (X-Request-Id or generated UUID)
-     -> express.json({ limit }) and cookieParser()
-     -> optional /health (before origin and CSRF)
+     -> no-store headers + optional trustProxy application
      -> origin protection on unsafe methods (Origin/Referer exact match)
-     -> CSRF double-submit check on unsafe methods outside the five exemptions
-     -> /auth/* or /profile/*
-        -> rate limiter(s)
+     -> optional /health (before CSRF; sets no cookies)
+     -> CSRF signed binding check on unsafe methods outside the five exemptions
+     -> /auth/*
+        -> broad auth limiter
+        -> strict cookie parsing (duplicate names rejected)
+        -> route-specific limiter
+        -> express.json({ limit }) where a body is accepted
         -> Zod validation where a body is accepted
-        -> requireAuth for protected routes
+        -> controller
+     -> /profile/*
+        -> broad profile limiter
+        -> strict cookie parsing
+        -> requireAuth
+        -> route-specific limiter
+        -> express.json({ limit }) and Zod validation where accepted
         -> controller
            -> @cred-kit/core service
               -> user / refresh-token / audit adapters
-              -> email adapter
+              -> optional email adapter
   -> error handler
 ```
 
 | Layer                       | Responsibility                                                                                                                                                                  |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host Express app            | HTTP server, `trust proxy`, CORS, helmet, HTTPS, global middleware order, 404 handling outside the router                                                                       |
-| `@cred-kit/express` router  | Route table, request-ID/origin/CSRF middleware, request parsing, validation wiring, cookies, redirects, rate limiters, security audits, envelopes, error mapping                |
-| `@cred-kit/express` runtime | Constructs `@cred-kit/mongo-storage` and `@cred-kit/smtp` from config, or passes prebuilt adapters through; forwards the logger; owns `close()`                                  |
+| Host Express app            | HTTP server, CORS, helmet, HTTPS, global middleware order, 404 handling outside the router                                                                                      |
+| `@cred-kit/express` router  | Route table, request-ID/no-store/origin/CSRF middleware, strict cookie parsing, request parsing, validation wiring, cookies, redirects, rate limiters, security audits, envelopes, error mapping |
+| `@cred-kit/express` runtime | Dynamically loads and constructs `@cred-kit/mongo-storage` and `@cred-kit/smtp` from config, or passes prebuilt adapters through; forwards the logger; owns `close()` and the default health check |
 | `@cred-kit/core`            | Registration, login, token issuance and verification, refresh rotation, OAuth user creation/linking, profile and audit operations                                                 |
 | Storage and email adapters  | Persistence and delivery                                                                                                                                                        |
 
@@ -164,7 +179,7 @@ Controllers are thin. They read the request, call a core service with the depend
 ```ts
 interface CredExpressConfig {
   database: CredDatabaseInput;
-  email: CredEmailInput;
+  email?: CredEmailInput | null | false;
   jwtSecret: string;
   clientUrl: string;
   backendUrl: string;
@@ -177,27 +192,46 @@ interface CredExpressConfig {
   jsonBodyLimit?: string;
   logger?: CredErrorLogger;
   health?: CredHealthConfig;
+  trustProxy?: boolean | number | string;
+  dangerouslyAllowInsecureCookies?: boolean;
+  dangerouslyAllowMemoryRateLimit?: boolean;
+  dangerouslyAllowParentDomainCookies?: boolean;
 }
 ```
 
 | Option                  | Type                  | Required | Default                                           | Description                                                                                                                    |
 | ----------------------- | --------------------- | -------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `database`              | `CredDatabaseInput`   | yes      | —                                                 | Mongo options (`{ uri }` or `{ connection }`, plus optional `mongooseOptions`/`auditRetentionMs`) or prebuilt `{ user, refreshToken, audit? }` adapters |
-| `email`                 | `CredEmailInput`      | yes      | —                                                 | Email service options (`EMAIL_FROM`, `BACKEND_URL`, plus adapter options) or a prebuilt `EmailAdapter`                         |
+| `email`                 | `CredEmailInput \| null \| false` | conditional | —                                      | Email service options (`EMAIL_FROM`, `BACKEND_URL`, plus adapter options) or a prebuilt `EmailAdapter`. Optional only when `core.requireEmailVerification` is `false` |
 | `jwtSecret`             | `string`              | yes      | —                                                 | JWT signing secret; core requires at least 32 characters                                                                       |
-| `clientUrl`             | `string`              | yes      | —                                                 | Absolute `http`/`https` URL used as the prefix for verification, reset-page default, and OAuth redirects                       |
-| `backendUrl`            | `string`              | yes      | —                                                 | Absolute `http`/`https` public API URL used to build OAuth callback URLs                                                       |
+| `clientUrl`             | `string`              | yes      | —                                                 | Absolute URL used as the prefix for verification, reset-page default, and OAuth redirects; HTTPS required in production        |
+| `backendUrl`            | `string`              | yes      | —                                                 | Absolute public API URL used to build OAuth callback URLs; HTTPS required in production                                        |
 | `basePath`              | `string`              | no       | `/api`                                            | Public path where the router is mounted; must match `app.use(...)`; derives `authPathPrefix`                                   |
 | `oauth`                 | `CredOAuthConfig`     | no       | `{}`                                              | Optional Google and GitHub credentials                                                                                         |
 | `cookies`               | `CredCookieConfig`    | no       | see [Cookies and sessions](#cookies-and-sessions) | Cookie names, paths, lifetimes, encryption keys/versions, and flags                                                            |
 | `rateLimits`            | `CredRateLimitsInput` | no       | `defaultCredRateLimits`                           | Per-limiter partial overrides                                                                                                  |
-| `rateLimitStoreFactory` | `CredRateLimitStoreFactory` | no | in-memory store                                   | Factory for the rate-limit store. Called once per limiter with a distinct key prefix, so a shared backend keeps counters isolated. |
-| `core`                  | `Partial<CredConfig>` | no       | core defaults                                     | Token lifetimes, bcrypt rounds, lockout policy, resend/reset cooldowns and hourly caps, unverified TTL, `passwordResetPageUrl`, audit retention/page sizes |
-| `jsonBodyLimit`         | `string`              | no       | `10kb`                                            | JSON body limit for the mounted router                                                                                         |
+| `rateLimitStoreFactory` | `CredRateLimitStoreFactory` | no | in-memory store                                   | Factory for the rate-limit store. Called once per limiter with a distinct key prefix; required in production unless `dangerouslyAllowMemoryRateLimit` is set |
+| `core`                  | `Partial<CredConfig>` | no       | core defaults                                     | Token lifetimes, JWT issuer/audience, rotation grace, password verification/local-auth toggles, bcrypt rounds, lockout policy, resend/reset cooldowns and hourly caps, unverified TTL, `passwordResetPageUrl`, audit retention/page sizes |
+| `jsonBodyLimit`         | `string`              | no       | `10kb`                                            | JSON body limit for the mounted router (maximum `1mb`)                                                                         |
 | `logger`                | `CredErrorLogger`     | no       | `console`                                         | Object with an `error(...args)` method; forwarded to core, security auditing, and the bundled email service                   |
 | `health`                | `CredHealthConfig`    | no       | enabled                                           | Health route toggle, optional async check, and rate-limit override                                                             |
+| `trustProxy`            | `boolean \| number \| string` | no | unset                                        | Applies Express `trust proxy` for the router (boolean, non-negative integer, or non-empty string)                             |
+| `dangerouslyAllowInsecureCookies` | `boolean` | no | `false`                                        | Escape hatch allowing `cookies.secure: false` in production (local production-mode testing only)                               |
+| `dangerouslyAllowMemoryRateLimit` | `boolean` | no | `false`                                        | Escape hatch allowing the in-memory rate-limit store in production                                                             |
+| `dangerouslyAllowParentDomainCookies` | `boolean` | no | `false`                                   | Escape hatch allowing `cookies.domain` in production; logs a warning because parent-domain cookies weaken `__Host-` isolation    |
 
 `clientUrl` and `backendUrl` are exact-origin inputs: their origins form `allowedOrigins` for the Origin/Referer check. If they are cross-site, configuration requires `cookies.sameSite: 'none'` with `cookies.secure: true`.
+
+### Production guards
+
+When `NODE_ENV === 'production'`, startup rejects:
+
+- `clientUrl`, `backendUrl`, `core.passwordResetPageUrl`, and `email.BACKEND_URL` that are not `https`;
+- `cookies.secure: false` unless `dangerouslyAllowInsecureCookies: true`;
+- a missing `rateLimitStoreFactory` unless `dangerouslyAllowMemoryRateLimit: true`;
+- `cookies.domain` unless `dangerouslyAllowParentDomainCookies: true` (enabling it logs an error warning).
+
+Outside production, plain `http` URLs are accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`, `[::1]`); non-loopback URLs must use `https`.
 
 ### Database
 
@@ -237,7 +271,7 @@ If no audit adapter is supplied, core drops audit writes and `GET /profile/me/au
 
 ### Email
 
-`email` accepts either email service options or a prebuilt `@cred-kit/core` `EmailAdapter`:
+`email` accepts email service options, a prebuilt `@cred-kit/core` `EmailAdapter`, or `false`/`null`/omitted for email-less mode:
 
 ```ts
 // Build the bundled @cred-kit/smtp service.
@@ -249,16 +283,22 @@ email: {
 
 // Or supply a prebuilt adapter.
 email: myEmailAdapter
+
+// Or disable email entirely (requires core.requireEmailVerification: false).
+email: false
+core: { requireEmailVerification: false }
 ```
 
-When using service options, `EMAIL_FROM` must be a non-empty string and `BACKEND_URL` must be an absolute `http`/`https` URL without a query string or fragment; both are validated again by the bundled service (including single-address and control-character checks on `EMAIL_FROM`). Other fields are forwarded to `@cred-kit/smtp`, with these Express-specific rules:
+When using service options, `EMAIL_FROM` must be a non-empty string and `BACKEND_URL` must be an absolute URL without a query string or fragment (`https` required in production); both are validated again by the bundled service (including single-address and control-character checks on `EMAIL_FROM`). Other fields are forwarded to `@cred-kit/smtp`, with these Express-specific rules:
 
 - `authPathPrefix` is derived as `${basePath}/auth` (default `/api/auth`) and passed to the service so verification links match the mount path. If you set `email.authPathPrefix` explicitly, it must equal the derived value or startup fails. It controls verification links only.
 - `resetTokenTtlMs` is derived from `core.resetTokenTtlMs` and passed to the service. If you set `email.resetTokenTtlMs` explicitly, it must equal `core.resetTokenTtlMs` or startup fails.
 - `email.logger` must be an object when supplied; it defaults to the host `logger`, which is also forwarded to core and security auditing.
 - Provider selection rules apply: `provider` must be explicit in production or when both `SMTP_HOST` and `RESEND_API_KEY` are configured; development auto-selects Resend when `RESEND_API_KEY` is set and SMTP otherwise.
 
-An object with `sendEmailVerification` or `sendPasswordReset` is treated as a prebuilt adapter, and both methods are required. Optional notification methods (`sendOAuthAccountLinked`, `sendPasswordChanged`, `sendPasswordResetCompleted`, `sendAccountDeleted`, `sendNewLogin`) are used best-effort by core when present. Core passes idempotency keys as `${requestId}:${operation}`.
+An object with `sendEmailVerification` or `sendPasswordReset` is treated as a prebuilt adapter, and both methods are required. Optional notification methods (`sendOAuthAccountLinked`, `sendPasswordChanged`, `sendPasswordResetCompleted`, `sendAccountDeleted`, `sendNewLogin`, `sendAccountExists`, `sendAccountLocked`, `sendSessionRevoked`) are used best-effort by core when present. Core passes idempotency keys as `${requestId}:${operation}`.
+
+**Email-less mode.** `email` is required while `core.requireEmailVerification` is `true` (the default). When `core.requireEmailVerification` is `false`, `email` may be omitted, `null`, or `false`: accounts are created verified, and the `GET /auth/verify-email/:token`, `POST /auth/resend-verification`, `POST /auth/forgot-password`, and `POST /auth/reset-password` routes are not mounted (they fall through to the host 404 handler). All other auth/profile/OAuth routes remain available. `createNoopEmailAdapter` from `@cred-kit/core` can be passed instead if you prefer an always-present adapter that discards mail.
 
 Password-reset links are built by core from `core.passwordResetPageUrl`, which defaults to `${clientUrl}/reset-password`. Configure an absolute `http`/`https` URL with no query or fragment when your reset page lives elsewhere. The token is appended as `#token=...` and is never sent in an API path or query string. The client reset page reads the fragment and submits the token in the JSON body of `POST /auth/reset-password`.
 
@@ -286,6 +326,13 @@ Password-reset links are built by core from `core.passwordResetPageUrl`, which d
 | `auditDefaultLimit`      | `20`                  | Default audit-log page size                    |
 | `auditMaxPage`           | `100`                 | Maximum accepted audit-log page number         |
 | `auditRetentionMs`       | `7776000000` (90 days) | Audit-log retention; default for Mongo TTL when `database.auditRetentionMs` is unset |
+| `jwtIssuer`              | `'cred-kit'`          | Expected/issued access-token `iss` claim       |
+| `jwtAudience`            | `'cred-kit'`          | Expected/issued access-token `aud` claim       |
+| `refreshRotationGraceMs` | `10000` (10 seconds; `0`–5 minutes) | Idempotency window for a just-rotated refresh token |
+| `requireEmailVerification` | `true`              | Require verification for local login; set `false` to allow email-less mode |
+| `localAuthEnabled`       | `true`                | Allow local registration and password login (`false` returns `403 LOCAL_AUTH_DISABLED`) |
+
+Core validates overrides strictly: unknown keys, explicit `undefined` values (except `passwordResetPageUrl` when omitted), and out-of-range bounds fail with `cred-kit: invalid config ...` or `cred-kit: unknown config option ...`.
 
 ### Validation and startup errors
 
@@ -300,12 +347,14 @@ Common messages:
 | Unrecognized database shape       | `@cred-kit/express: "database" must provide MongoDB options ("uri" or "connection") or prebuilt adapters ("user" and "refreshToken")` |
 | Mixed database input              | `@cred-kit/express: "database" cannot combine "uri"/"connection" options with prebuilt adapters`                                      |
 | Both `uri` and `connection`       | `@cred-kit/express: "database" must set either "uri" or "connection", not both`                                                       |
-| Missing email                     | `@cred-kit/express: "email" is required`                                                                                              |
-| Unrecognized email shape          | `@cred-kit/express: "email" must provide email service options ("EMAIL_FROM" and "BACKEND_URL") or a prebuilt EmailAdapter`           |
+| Email omitted while verification required | `@cred-kit/express: "email" is required when "core.requireEmailVerification" is true`                                         |
+| Unrecognized email shape          | `@cred-kit/express: "email" must be an object, false, null, or omitted` or `"email" must provide email service options ("EMAIL_FROM" and "BACKEND_URL") or a prebuilt EmailAdapter` |
 | Missing or non-string secret      | `@cred-kit/express: "jwtSecret" is required and must be a string`                                                                     |
 | Secret shorter than 32 characters | `@cred-kit/express: cred-kit: jwtSecret must be at least 32 characters`                                                                   |
 | Bad URL                           | `@cred-kit/express: "clientUrl" must be an absolute URL, received "..."`                                                              |
 | Non-HTTP URL                      | `@cred-kit/express: "clientUrl" must use http or https, received "..."`                                                               |
+| Non-loopback HTTP outside production | `@cred-kit/express: "clientUrl" may only use http for localhost/127.0.0.1 outside production`                                      |
+| HTTP in production                | `@cred-kit/express: "clientUrl" must use https in production, received "http:"`                                                       |
 | URL with query or fragment        | `@cred-kit/express: "clientUrl" must not contain a query string or fragment`                                                          |
 | Bad base path                     | `@cred-kit/express: "basePath" must start with "/", received "..."` / `"basePath" must be a plain URL path, received "..."`           |
 | Bad database connection           | `@cred-kit/express: "database.connection" must be a Mongoose Connection`                                                              |
@@ -314,18 +363,26 @@ Common messages:
 | Invalid same-site value           | `@cred-kit/express: "cookies.sameSite" must be "strict", "lax", or "none", received "..."`                                            |
 | `sameSite: 'none'` without secure | `@cred-kit/express: "cookies.sameSite" cannot be "none" while "cookies.secure" is false`                                              |
 | Cross-site URLs without `none`    | `@cred-kit/express: "clientUrl" and "backendUrl" are cross-site; configure "cookies.sameSite": "none" with "cookies.secure": true`    |
+| Insecure cookies in production    | `@cred-kit/express: "cookies.secure" must be true in production; set "dangerouslyAllowInsecureCookies" only for local testing`       |
+| `__Host-` without secure / with domain | `@cred-kit/express: "__Host-" cookies require "cookies.secure": true` / `"__Host-" cookies cannot be combined with "cookies.domain"` |
+| `__Host-` access path not `/`     | `@cred-kit/express: "__Host-" cookies require "cookies.accessTokenPath" to be "/"`                                                    |
+| Parent-domain cookies in production | `@cred-kit/express: "cookies.domain" is not allowed in production unless "dangerouslyAllowParentDomainCookies" is enabled`           |
 | Bad access cookie path            | `@cred-kit/express: "cookies.accessTokenPath" must start with "/"`                                                                    |
 | Access cookie lifetime too long   | `@cred-kit/express: "cookies.accessTokenMaxAgeMs" cannot exceed the access-token lifetime (900000ms)`                                 |
 | Refresh cookie lifetime too long  | `@cred-kit/express: "cookies.refreshTokenMaxAgeMs" cannot exceed "core.refreshTokenTtlMs" (604800000ms)`                              |
+| CSRF cookie lifetime too long     | `@cred-kit/express: "cookies.csrfTokenMaxAgeMs" cannot exceed "cookies.refreshTokenMaxAgeMs" (604800000ms)`                           |
 | Bad cookie encryption key         | `@cred-kit/express: "cookies.cookieEncryptionKey" must be a string of at least 32 characters`                                         |
 | Bad previous key version          | `@cred-kit/express: "cookies.cookiePreviousEncryptionKeys" keys must be positive integers` / `cannot reuse the current key version (1)` |
 | Mismatched email prefix           | `@cred-kit/express: "email.authPathPrefix" must match "/api/auth" derived from "basePath"`                                            |
 | Mismatched email reset TTL        | `@cred-kit/express: "email.resetTokenTtlMs" must match "core.resetTokenTtlMs" (3600000ms)`                                            |
 | Invalid email logger              | `@cred-kit/express: "email.logger" must be an object`                                                                                 |
-| Invalid body limit                | `@cred-kit/express: "jsonBodyLimit" must be a size such as "10kb" or "1mb", received "..."`                                           |
+| Invalid body limit                | `@cred-kit/express: "jsonBodyLimit" must be a size such as "10kb" or "1mb", received "..."` / `must not exceed "1mb"`                  |
 | Invalid rate limit                | `@cred-kit/express: "rateLimits.login.max" must be a positive integer, received "0"`                                                  |
+| Missing store factory in production | `@cred-kit/express: "rateLimitStoreFactory" is required in production; set "dangerouslyAllowMemoryRateLimit" to accept in-memory counters` |
+| Invalid `trustProxy`              | `@cred-kit/express: "trustProxy" must be a boolean, number, or string` / `must be a non-negative integer hop count` / `must not be an empty string` |
 | Invalid logger                    | `@cred-kit/express: "logger" must expose an error(...args) method`                                                                    |
-| Invalid reset page URL            | `@cred-kit/express: "core.passwordResetPageUrl" must be an absolute URL` / must use http or https / must not contain a query string or fragment |
+| Invalid reset page URL            | `@cred-kit/express: "core.passwordResetPageUrl" must be an absolute URL` / must use http or https / must use https in production / must not contain a query string or fragment |
+| Invalid core config               | `cred-kit: invalid config "<field>": ...` / `cred-kit: unknown config option "<key>"` / `cred-kit: config override "<key>" cannot be undefined` |
 | Missing adapter method            | `@cred-kit/express: "database.audit" adapter is missing required method(s): find, count, deleteMany`                                  |
 | Missing/invalid adapter capability| `cred-kit: "user" adapter must declare capabilities` or `cred-kit: "user" adapter must declare contractVersion 1, ...`                  |
 
@@ -333,7 +390,7 @@ Common messages:
 
 ### Environment variables
 
-The package reads only `process.env.NODE_ENV`. It is used for one decision: the default value of `cookies.secure` (`NODE_ENV === 'production'`). The package does not read `MONGO_URI`, `JWT_SECRET`, `CLIENT_URL`, `BACKEND_URL`, or any other variable. Reading environment variables and passing them into `credExpress` is the host application's job.
+The package reads only `process.env.NODE_ENV`. It determines the default value of `cookies.secure` (`NODE_ENV === 'production'`) and enables the production guards listed above. The package does not read `MONGO_URI`, `JWT_SECRET`, `CLIENT_URL`, `BACKEND_URL`, or any other variable. Reading environment variables and passing them into `credExpress` is the host application's job.
 
 ## Mounting and base path
 
@@ -363,7 +420,7 @@ app.use('/v1', cred);
 
 `basePath` has these effects:
 
-1. It scopes the refresh-token, OAuth state, and OAuth PKCE verifier cookies to `${basePath}/auth`, and defaults the access-token cookie path to `basePath` (`/` when `basePath` is `/`).
+1. It scopes the refresh-token, OAuth state, and OAuth PKCE verifier cookies to `${basePath}/auth`, and defaults the access-token cookie path to `basePath` (`/` when `basePath` is `/`). When any auth cookie uses a `__Host-` prefix (the default whenever `cookies.secure` is `true`), `__Host-` cookies must use `Path=/`, so the access-token path defaults to `/` instead and `cookies.accessTokenPath` must be `/` if set.
 2. It is appended to `backendUrl` to build the OAuth callback URL: `${backendUrl}${basePath}/auth/{provider}/callback`.
 3. It derives `authPathPrefix` as `${basePath}/auth`. When you use bundled `@cred-kit/smtp` options, Express passes this derived value so emailed verification links resolve. If you also set `email.authPathPrefix`, it must match the derived value; a mismatch fails startup rather than producing broken links.
 
@@ -415,16 +472,16 @@ All paths are relative to the mount point. With the default configuration, the f
 
 | Method   | Path                          | Access         | Limiters                   | Description                                                    |
 | -------- | ----------------------------- | -------------- | -------------------------- | -------------------------------------------------------------- |
-| `GET`    | `/health`                     | Public         | `health`                   | Check adapter health; does not set CSRF cookies                |
-| `POST`   | `/auth`                       | Public         | `auth`, `register`         | Register a user; sends a verification email; `201`             |
+| `GET`    | `/health`                     | Public         | `health`                   | Readiness check for bundled storage/mail (3s timeout, 5s cache); no CSRF cookies |
+| `POST`   | `/auth`                       | Public         | `auth`, `register`         | Register a user; neutral response; sends verification email asynchronously when verification is required; `201` |
 | `POST`   | `/auth/login`                 | Public         | `auth`, `login`            | Log in with email or username plus password; sets cookies      |
 | `POST`   | `/auth/logout`                | Refresh cookie | `auth`, `logout`           | Verify the refresh token, delete its whole family, and clear cookies |
 | `POST`   | `/auth/refresh`               | Refresh cookie | `auth`, `refresh`          | Rotate the refresh token and issue a new access token          |
 | `GET`    | `/auth/csrf-token`            | Public         | `auth`                     | Return the CSRF token and ensure the `csrfToken` cookie is set |
-| `GET`    | `/auth/verify-email/:token`   | Public         | `auth`, `verifyEmail`      | Verify an email address; always redirects; sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer` |
-| `POST`   | `/auth/resend-verification`   | Public         | `auth`, `resendVerification` | Resend a verification email if eligible; generic response   |
-| `POST`   | `/auth/forgot-password`       | Public         | `auth`, `forgotPassword`   | Request a reset link; always returns the same message          |
-| `POST`   | `/auth/reset-password`        | Public         | `auth`, `resetPassword`    | Reset a password with `{ token, password }` in the body; sets `Cache-Control: no-store` |
+| `GET`    | `/auth/verify-email/:token`   | Public         | `auth`, `verifyEmail`      | Email-gated. Verify an email address; always redirects; sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer` |
+| `POST`   | `/auth/resend-verification`   | Public         | `auth`, `resendVerification` | Email-gated. Resend a verification email if eligible; generic response |
+| `POST`   | `/auth/forgot-password`       | Public         | `auth`, `forgotPassword`   | Email-gated. Request a reset link; always returns the same message |
+| `POST`   | `/auth/reset-password`        | Public         | `auth`, `resetPassword`    | Email-gated. Reset a password with `{ token, password }` in the body; sets `Cache-Control: no-store` |
 | `GET`    | `/auth/google`                | Public         | `auth`, `oauth`            | Start Google OAuth login                                       |
 | `GET`    | `/auth/google/link`           | Access cookie  | `auth`, `oauth`            | Start explicit Google linking for the signed-in user           |
 | `GET`    | `/auth/google/callback`       | Public         | `auth`, `oauth`            | Finish Google OAuth login or explicit link                     |
@@ -433,11 +490,11 @@ All paths are relative to the mount point. With the default configuration, the f
 | `GET`    | `/auth/github/callback`       | Public         | `auth`, `oauth`            | Finish GitHub OAuth login or explicit link                     |
 | `GET`    | `/profile/me`                 | Access cookie  | `profile`                  | Return the current profile without `password`                  |
 | `PUT`    | `/profile/me`                 | Access cookie  | `profile`, `profileUpdate` | Update profile fields                                          |
-| `DELETE` | `/profile/me`                 | Access cookie  | `profile`                  | Delete the account and refresh tokens; clear cookies           |
+| `DELETE` | `/profile/me`                 | Access cookie  | `profile`, `profileUpdate` | Delete the account (re-authenticated) and refresh tokens; clear cookies; rotate CSRF token |
 | `POST`   | `/profile/me/change-password` | Access cookie  | `profile`, `profileUpdate` | Change the password using the current password                 |
 | `GET`    | `/profile/me/audit-logs`      | Access cookie  | `profile`                  | Return paginated audit logs, newest first                      |
 
-Unmatched paths fall through to the host app's 404 handler and Express's default HTML response.
+Unmatched paths fall through to the host app's 404 handler and Express's default HTML response. When email is disabled (`core.requireEmailVerification: false` and no email adapter), the four email-gated routes above are not mounted and also fall through to the host 404 handler.
 
 ### Request IDs
 
@@ -451,9 +508,13 @@ When `cookies.sameSite` is `strict` or `lax`, requests without either header are
 
 ### CSRF protection
 
-Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) outside the five exact exemptions must echo the `csrfToken` cookie in the `X-CSRF-Token` header. The router sets the cookie on any request and `GET /auth/csrf-token` also returns the token in the JSON envelope. The only exempt paths are `POST /auth`, `POST /auth/login`, `POST /auth/forgot-password`, `POST /auth/resend-verification`, and `POST /auth/reset-password`; everything else, including logout, refresh, and profile changes, is protected. A missing or mismatched token returns `403` with the standard error envelope message `Invalid CSRF token` and records a best-effort `csrf_failure` audit.
+CSRF uses a signed, session-bound double-submit token. The browser-readable cookie (`cookies.csrfTokenName`, default `csrfToken` or `__Host-csrfToken` when secure) holds `<bindingId>.<expiresAt>.<hmac>`, signed with `jwtSecret`; the binding id also lives in an `httpOnly` binding cookie (`credCsrfBinding`, or `__Host-credCsrfBinding` when the CSRF cookie uses `__Host-`). Both cookies are scoped to `/` and live for `cookies.csrfTokenMaxAgeMs` (default 2 hours, capped at `cookies.refreshTokenMaxAgeMs`).
 
-The cookie is deliberately not `httpOnly` so same-origin browser clients can read it from `document.cookie`. Cross-origin clients can call `GET /auth/csrf-token` and send the returned value in the header while keeping their cookies.
+Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) outside the five exact exemptions must echo the current token in the `X-CSRF-Token` header. The router issues a token when a valid one is not already present, and `GET /auth/csrf-token` returns the current token in the JSON envelope. The only exempt paths are `POST /auth`, `POST /auth/login`, `POST /auth/forgot-password`, `POST /auth/resend-verification`, and `POST /auth/reset-password`; everything else, including logout, refresh, and profile changes, is protected. A missing, expired, wrongly bound, or mismatched token returns `403` with the standard error envelope message `Invalid CSRF token` and records a best-effort `csrf_failure` audit.
+
+The router rotates the CSRF token and binding (issuing fresh cookies) on login, logout, refresh, account deletion, and OAuth login/link completion, so a token from a previous session cannot be replayed. The CSRF cookie is deliberately not `httpOnly` so same-origin browser clients can read it from `document.cookie`. Cross-origin clients can call `GET /auth/csrf-token` and send the returned value in the header while keeping their cookies.
+
+The strict cookie parser rejects requests that repeat a cookie name (for example via shadowing paths or domains) with `400` and the message `Duplicate cookie names are not allowed`.
 
 The OAuth routes are always mounted. Configuring `oauth.google` or `oauth.github` determines whether the flow can start; an unconfigured provider redirects to a login error.
 
@@ -467,9 +528,10 @@ The OAuth routes are always mounted. Configuring `oauth.google` or `oauth.github
 | `POST /auth/forgot-password`       | `email`                                                            | Valid email                                                                                                                                                                                                                    |
 | `POST /auth/reset-password`        | `token`, `password`                                                | Non-empty reset token; password follows the same policy as registration                                                                                                                                                        |
 | `PUT /profile/me`                  | `username?`, `bio?`, `phoneNumber?`, `gender?`                     | Same username rule as registration; other fields same as registration; all fields optional                                                                                                                                     |
+| `DELETE /profile/me`               | `password?`, `confirm?`                                            | Local accounts require the current `password`; social accounts require `confirm: true`; body may be omitted (defaults `{}`), which fails re-authentication with `400`                                                           |
 | `POST /profile/me/change-password` | `currentPassword`, `newPassword`                                   | Current password 1–128 chars (over 72 chars/bytes is treated as incorrect by core); new password follows the password policy                                                                                                     |
 
-Schemas come from `@cred-kit/core` (`registerSchema`, `loginSchema`, `resendVerificationSchema`, `passwordForgotSchema`, `passwordResetSchema`, `profileSchema`, `passwordChangeSchema`). Unknown fields are stripped. Validation runs with a middleware that accepts any object with `safeParse`; the adapter does not import Zod directly. Core services independently enforce the username and password policy (`INVALID_USERNAME` / `INVALID_PASSWORD`), so bypassing HTTP validation does not relax the rules.
+Schemas come from `@cred-kit/core` (`registerSchema`, `loginSchema`, `resendVerificationSchema`, `passwordForgotSchema`, `passwordResetSchema`, `profileSchema`, `deleteAccountSchema`, `passwordChangeSchema`). Unknown fields are stripped. Validation runs with a middleware that accepts any object with `safeParse`; the adapter does not import Zod directly. Core services independently enforce the username and password policy (`INVALID_USERNAME` / `INVALID_PASSWORD`), so bypassing HTTP validation does not relax the rules.
 
 `logout` and `refresh` accept no body validation. The OAuth routes accept no JSON body.
 
@@ -491,12 +553,12 @@ Content-Type: application/json
 ```json
 {
   "success": true,
-  "message": "User registered successfully. Verify your email first.",
+  "message": "If the details are valid, a verification email has been sent.",
   "data": {}
 }
 ```
 
-Status: `201`.
+Status: `201`. The response is the same whether the account was newly created or an active/verified account already used those details, so registration cannot be used to enumerate accounts. Verification mail is sent asynchronously after the response path; the route no longer returns `EMAIL_SEND_FAILED`. When `core.requireEmailVerification` is `false`, the message is `"Registration successful."` and the account is created verified.
 
 Login:
 
@@ -632,11 +694,20 @@ Content-Type: application/json
 
 Change password returns `{ "success": true, "message": "Password updated successfully", "data": ... }`. A wrong current password returns `400` with `Current password is incorrect`.
 
-Delete account returns:
+Delete account requires re-authentication. A local account must send its current password; a social account must send `confirm: true`:
+
+```http
+DELETE /api/profile/me
+Content-Type: application/json
+
+{ "password": "Password1" }
+```
 
 ```json
 { "success": true, "message": "Account deleted successfully", "data": null }
 ```
+
+A wrong/missing current password returns `400 Current password is incorrect` (`INVALID_CURRENT_PASSWORD`); a missing `confirm: true` for a social account returns `400 Please confirm account deletion` (`CONFIRMATION_REQUIRED`). Successful deletion removes refresh tokens, clears auth cookies, rotates the CSRF token, best-effort deletes audit logs, writes an anonymized audit tombstone, and sends a best-effort deletion notification when the adapter supports it.
 
 Audit logs accept `page` and `limit` query parameters. Non-numeric values are ignored, and core clamps the range (maximum 100, default 20). The response shape is:
 
@@ -718,20 +789,22 @@ Observed responses:
 | ------------------------------ | ------ | ----------------------------------------------------- | ----------------------------------------- |
 | `INVALID_CREDENTIALS`          | `401`  | `Invalid Credentials`                                 | Unknown, locked, expired-unverified, mismatched email/username, oversized password, or wrong password |
 | `INVALID_LOGIN_METHOD`         | `400`  | Social-login message                                  | Valid password on a non-local account     |
-| `EMAIL_NOT_VERIFIED`           | `401`  | `Please verify your email first.`                     | Valid password on an unverified account   |
-| `USER_EXISTS`                  | `400`  | `User already exists`                                 | Duplicate registration                    |
+| `LOCAL_AUTH_DISABLED`          | `403`  | `Local authentication is disabled`                    | Registration or password login with `core.localAuthEnabled: false` |
+| `EMAIL_NOT_VERIFIED`           | `401`  | `Please verify your email first.`                     | Valid password on an unverified account (only while verification is required) |
 | `INVALID_USERNAME`             | `400`  | `Username is not allowed`                             | Invalid/reserved username on registration or profile update |
 | `INVALID_PASSWORD`             | `400`  | Policy message                                        | Password policy failure on registration, reset, or change |
-| `EMAIL_SEND_FAILED`            | `500`  | Verification email failure message                    | Initial verification send failure during registration (forgot-password never throws it) |
 | `MISSING_TOKEN`                | `401`  | `Refresh token not found.`                            | Refresh with no refresh cookie            |
 | `REFRESH_TOKEN_NOT_FOUND`      | `401`  | `Invalid token.`                                      | Malformed/unknown token or stale version  |
 | `REFRESH_TOKEN_REUSE_DETECTED` | `401`  | `Refresh token reuse detected. All sessions revoked.` | Replaying a rotated refresh token         |
-| `INVALID_CURRENT_PASSWORD`     | `400`  | `Current password is incorrect`                       | Wrong password on change-password         |
+| `INVALID_CURRENT_PASSWORD`     | `400`  | `Current password is incorrect`                       | Wrong password on change-password or local account deletion |
+| `CONFIRMATION_REQUIRED`        | `400`  | `Please confirm account deletion`                     | Social account deletion without `confirm: true` |
 | `SESSION_CHANGED`              | `401`  | `Your session changed. Please sign in and try again.` | Concurrent change during password/link CAS |
 | `INVALID_TOKEN`                | `400`  | `Invalid or expired token`                            | Invalid password-reset token              |
 | `OAUTH_ACCOUNT_EXISTS`         | `409`  | Collision message                                     | OAuth login for an existing email (redirected, not JSON) |
 | `OAUTH_LINK_INVALID`           | `409`  | Conflict message                                      | Conflicting provider identity on explicit link |
 | `OAUTH_FAILED`                 | `401`  | Failure message                                       | OAuth callback cannot complete            |
+
+`USER_EXISTS` remains in `AuthErrorCode` for compatibility, but `register` no longer throws it: duplicate/active registrations return the same neutral `201` response. `EMAIL_SEND_FAILED` likewise remains an error code for custom email adapters, but registration and forgot-password no longer surface it.
 
 The auth middleware handles missing and invalid access tokens itself:
 
@@ -748,6 +821,7 @@ Other errors:
 | ------------------------- | ------ | ---------------------------------------------------------------------------------------------- |
 | Origin/Referer failure    | `403`  | `{ "success": false, "message": "Invalid origin", ... }`                                       |
 | CSRF failure              | `403`  | `{ "success": false, "message": "Invalid CSRF token", ... }`                                   |
+| Duplicate cookie names    | `400`  | `{ "success": false, "message": "Duplicate cookie names are not allowed", ... }`               |
 | Zod validation failure    | `400`  | `{ "errors": [ ...issues ] }` (no `requestId`)                                                  |
 | Malformed JSON            | `400`  | `{ "success": false, "message": "Invalid JSON body", "error": "Invalid JSON body" }`           |
 | Body over `jsonBodyLimit` | `413`  | `{ "success": false, "message": "Request body too large", "error": "Request body too large" }` |
@@ -801,35 +875,38 @@ Express sends this as `text/html; charset=utf-8` with the default string respons
 
 ## Cookies and sessions
 
-| Cookie               | Default name          | Path                                                                | Max-Age                                                                   | Flags                                                                       |
-| -------------------- | --------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Access token         | `token`               | `cookies.accessTokenPath` (default `basePath`, or `/` at root)      | `cookies.accessTokenMaxAgeMs` (default 15 minutes)                        | `httpOnly`, `sameSite` from config (default `strict`), `secure` from config |
-| Refresh token        | `refreshToken`        | `${basePath}/auth`                                                  | `cookies.refreshTokenMaxAgeMs` (default `core.refreshTokenTtlMs`, 7 days) | `httpOnly`, `sameSite` from config (default `strict`), `secure` from config |
-| OAuth state          | `oauth_state`         | `${basePath}/auth`                                                  | 10 minutes                                                                | `httpOnly`, `sameSite=lax`, `secure` from config                            |
-| OAuth PKCE verifier  | `oauth_code_verifier` | `${basePath}/auth`                                                  | 10 minutes                                                                | `httpOnly`, `sameSite=lax`, `secure` from config                            |
-| CSRF token           | `csrfToken`           | `/`                                                                 | `cookies.refreshTokenMaxAgeMs` (7 days by default)                        | `httpOnly: false`, `sameSite` from config, `secure` from config             |
+| Cookie               | Default name (`secure: false` / `secure: true`) | Path                                                                | Max-Age                                                                   | Flags                                                                       |
+| -------------------- | ----------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Access token         | `token` / `__Host-token`                        | `cookies.accessTokenPath` (default `basePath`, or `/` at root; `/` whenever a `__Host-` cookie is used) | `cookies.accessTokenMaxAgeMs` (default 15 minutes) | `httpOnly`, `sameSite` from config (default `strict`), `secure` from config |
+| Refresh token        | `refreshToken` / `__Host-refreshToken`          | `${basePath}/auth` (or `/` for `__Host-`)                           | `cookies.refreshTokenMaxAgeMs` (default `core.refreshTokenTtlMs`, 7 days) | `httpOnly`, `sameSite` from config (default `strict`), `secure` from config |
+| OAuth state          | `oauth_state` / `__Host-oauth_state`            | `${basePath}/auth` (or `/` for `__Host-`)                           | 10 minutes                                                                | `httpOnly`, `sameSite=lax`, `secure` from config                            |
+| OAuth PKCE verifier  | `oauth_code_verifier` / `__Host-oauth_code_verifier` | `${basePath}/auth` (or `/` for `__Host-`)                      | 10 minutes                                                                | `httpOnly`, `sameSite=lax`, `secure` from config                            |
+| CSRF token           | `csrfToken` / `__Host-csrfToken`                | `/`                                                                 | `cookies.csrfTokenMaxAgeMs` (default `min(2h, refreshTokenMaxAgeMs)`)     | `httpOnly: false`, `sameSite` from config, `secure` from config             |
+| CSRF binding         | `credCsrfBinding` / `__Host-credCsrfBinding`    | `/`                                                                 | `cookies.csrfTokenMaxAgeMs`                                               | `httpOnly`, `sameSite` from config, `secure` from config                    |
 
-`secure` defaults to `NODE_ENV === 'production'`. It is not automatically enabled for HTTPS in other environments; set `cookies.secure: true` explicitly when serving over HTTPS outside production.
+`secure` defaults to `NODE_ENV === 'production'`. It is not automatically enabled for HTTPS in other environments; set `cookies.secure: true` explicitly when serving over HTTPS outside production. When `secure` is `true`, the default names carry the `__Host-` prefix, which browsers only accept over HTTPS with `Path=/` and no `Domain`. Any configured name starting with `__Host-` requires `cookies.secure: true`, `cookies.domain` unset, and (for the access cookie) `cookies.accessTokenPath: '/'`.
 
 Cookie options:
 
 | Option                          | Default                     | Notes                                                                                       |
 | ------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------- |
-| `accessTokenName`               | `token`                     | Must be a non-empty string                                                                  |
-| `refreshTokenName`              | `refreshToken`              | Must be a non-empty string                                                                  |
-| `secure`                        | `NODE_ENV === 'production'` | Boolean                                                                                     |
+| `accessTokenName`               | `token` / `__Host-token` when secure | Must be a non-empty string                                                                  |
+| `refreshTokenName`              | `refreshToken` / `__Host-refreshToken` when secure | Must be a non-empty string                                                                  |
+| `csrfTokenName`                 | `csrfToken` / `__Host-csrfToken` when secure | Must be a non-empty string                                                                  |
+| `secure`                        | `NODE_ENV === 'production'` | Boolean; must be `true` in production unless `dangerouslyAllowInsecureCookies` is set       |
 | `sameSite`                      | `strict`                    | `strict`, `lax`, or `none`                                                                  |
-| `domain`                        | unset                       | Optional cookie domain                                                                      |
-| `accessTokenPath`               | `basePath` (`/` at root)    | Must start with `/`                                                                         |
+| `domain`                        | unset                       | Optional cookie domain; rejected in production unless `dangerouslyAllowParentDomainCookies` is set |
+| `accessTokenPath`               | `basePath` (`/` at root; `/` when a `__Host-` cookie is used) | Must start with `/`; must be `/` when any cookie uses `__Host-` |
 | `accessTokenMaxAgeMs`           | `900000`                    | Positive integer; cannot exceed the access-token lifetime (`core.accessTokenExpiry`)        |
 | `refreshTokenMaxAgeMs`          | `core.refreshTokenTtlMs`    | Positive integer; cannot exceed `core.refreshTokenTtlMs`                                    |
+| `csrfTokenMaxAgeMs`             | `min(2h, refreshTokenMaxAgeMs)` | Positive integer; cannot exceed `cookies.refreshTokenMaxAgeMs`                          |
 | `cookieEncryptionKey`           | derived from `jwtSecret`    | Optional string of at least 32 characters used to derive the AES-256-GCM refresh-token key  |
 | `cookieKeyVersion`              | `1`                         | Positive integer written into the cookie prefix (`v${version}`)                             |
 | `cookiePreviousEncryptionKeys`  | none                        | Map of positive integer version to key string (at least 32 chars); may not reuse the current version |
 
 > **Warning:** `cookies.sameSite: 'none'` requires `cookies.secure: true`, and cross-site `clientUrl`/`backendUrl` pairs require that combination. Configuration rejects invalid combinations at startup.
 
-The refresh token, OAuth state, and PKCE verifier cookies are scoped to `${basePath}/auth`, so they are not sent on profile requests and are not shared with the rest of your app. The access token follows `cookies.accessTokenPath`, which defaults to `basePath` (`/` at root), so with the default `/api` mount it is sent to `/api/*` and not to unrelated host paths. The CSRF cookie is scoped to `/`.
+The refresh token, OAuth state, and PKCE verifier cookies are scoped to `${basePath}/auth`, so they are not sent on profile requests and are not shared with the rest of your app (when `__Host-` names are active, browser rules require `/`). The access token follows `cookies.accessTokenPath`, which defaults to `basePath` (`/` at root), so with the default `/api` mount and non-secure cookies it is sent to `/api/*` and not to unrelated host paths. The CSRF cookie and binding cookie are scoped to `/`.
 
 OAuth callback login cookies (and refresh/logout cookies) use the configured `cookies.sameSite`; there is no hard-coded `lax` override for auth cookies. Only the short-lived `oauth_state` and `oauth_code_verifier` cookies use `lax` so they survive the provider redirect back to the callback.
 
@@ -997,31 +1074,33 @@ The factory is called once per limiter (13 total: the 12 route limiters plus `he
 
 Blocked requests keep the plain-text `429` response but also record a best-effort `rate_limit_blocked` security audit event (limiter message, method, path) without changing the limiter keys or counters.
 
-> **Note:** Rate-limit keys are based on `req.ip`. The router does not set `trust proxy`. If the app runs behind a proxy, set `app.set('trust proxy', ...)` on the host so limits and audit IPs see the client address rather than the proxy address.
+> **Note:** Rate-limit keys are based on `req.ip`. Pass `trustProxy` (boolean, non-negative hop count, or Express trust-proxy string) to `credExpress` or set `app.set('trust proxy', ...)` on the host so limits and audit IPs see the client address rather than the proxy address.
+
+In production, a `rateLimitStoreFactory` is required at startup unless `dangerouslyAllowMemoryRateLimit: true` is set. The default in-memory store is per-process and does not coordinate counters across replicas.
 
 ## Security notes
 
 What the package does:
 
-- Rejects invalid configuration at startup, including a JWT secret shorter than 32 characters, cross-site URLs without `sameSite: 'none'` + `secure: true`, cookie lifetimes exceeding token lifetimes, bad cookie encryption keys/versions, mismatched email prefix/TTL, and malformed storage adapter capabilities.
-- Stores access and refresh tokens in `httpOnly` cookies; refresh tokens are encrypted with AES-256-GCM using HKDF-derived, versioned keys with rotation support. `secure` defaults to production and `sameSite` defaults to `strict` (configurable to `lax`/`none`).
+- Rejects invalid configuration at startup, including a JWT secret shorter than 32 characters, cross-site URLs without `sameSite: 'none'` + `secure: true`, cookie lifetimes exceeding token lifetimes, bad cookie encryption keys/versions, mismatched email prefix/TTL, malformed storage adapter capabilities, and invalid core tunables. In production it also requires HTTPS URLs, secure cookies, a shared `rateLimitStoreFactory`, and no parent-domain cookie unless the matching `dangerouslyAllow*` escape hatch is explicitly enabled.
+- Stores access and refresh tokens in `httpOnly` cookies; refresh tokens are encrypted with AES-256-GCM using HKDF-derived, versioned keys with rotation support. `secure` defaults to production, `__Host-` cookie names are used when secure, and `sameSite` defaults to `strict` (configurable to `lax`/`none`).
 - Uses `sameSite=lax` only for the short-lived OAuth state and PKCE verifier cookies; auth cookies use the configured policy, including on OAuth callback.
 - Generates a random 32-byte OAuth state value for login, a signed user/provider-bound state for explicit linking, and PKCE S256 verifier/challenge pairs; verifies state timing-safely against `httpOnly` cookies and clears the state/verifier cookies after a state match.
-- Verifies access tokens on protected routes and host guards against the stored user: the account must exist, be verified, and match the JWT `tokenVersion`, so password reset/change, explicit OAuth linking, and account deletion revoke existing access tokens.
-- Issues a double-submit CSRF token cookie and requires `X-CSRF-Token` on unsafe requests outside the five exact session/recovery exemptions, returning `403` and recording a best-effort security audit on failure.
+- Verifies access tokens on protected routes and host guards against the stored user: the account must exist, be verified, and match the JWT `tokenVersion`, so password reset/change, explicit OAuth linking, and account deletion revoke existing access tokens. Access tokens are also verified for `iss`, `aud`, and `jti` claims.
+- Issues a signed, session-bound CSRF token plus an `httpOnly` binding cookie, rotates both on session/privilege changes, and requires `X-CSRF-Token` on unsafe requests outside the five exact session/recovery exemptions, returning `403` and recording a best-effort security audit on failure. Duplicate cookie names are rejected with `400`.
 - Protects unsafe requests with exact-Origin/Referer checks against `clientUrl` and `backendUrl` origins; malformed/mismatched headers return `403 Invalid origin` and record an `authorization_failure` audit. Missing headers are allowed unless `sameSite` is `none`.
 - Assigns request IDs (safe `X-Request-Id` or generated UUID) echoed on responses, envelopes, audit records, logs, and email idempotency keys.
-- Applies rate limits to every auth, profile, and health route and records best-effort `rate_limit_blocked` audits on `429`.
-- Mounts `GET /health` before origin and CSRF middleware, so health probes do not set CSRF cookies and are unaffected by origin checks.
-- Forwards `req.ip`, the `user-agent` header, and the request id to core for audit logging; records best-effort security audits for CSRF, origin, rate-limit, invalid/missing access token, authorization, and OAuth state/verifier failures using sanitized metadata.
-- Sets `Cache-Control: no-store` on email-verification redirects and password-reset responses, plus `Referrer-Policy: no-referrer` on verification redirects.
-- Uses core's password/username policy (NFKC, 8–72 chars and bytes, uppercase + digit, common-password screen; canonical lowercase `[a-z0-9_.-]{3,30}` non-reserved usernames) and canonical anti-enumeration responses for forgot-password and resend-verification.
+- Applies rate limits to every auth, profile, and health route before JSON/cookie parsing and records best-effort `rate_limit_blocked` audits on `429`.
+- Applies `Cache-Control: no-store`, `Pragma: no-cache`, `Vary: Cookie`, and `Referrer-Policy: no-referrer` to every router response and writes JSON with `res.end` so no ETag is generated. Email-verification redirects still explicitly set `no-store`/`no-referrer`.
+- Mounts `GET /health` before CSRF middleware, so health probes do not set CSRF cookies; the default check pings bundled storage and verifies bundled mail with a 3-second timeout and 5-second result cache.
+- Forwards `req.ip`, the `user-agent` header, and the request id to core for audit logging; records best-effort security audits for CSRF, origin, duplicate cookies, rate-limit, invalid/missing access token, authorization, and OAuth state/verifier failures using sanitized metadata.
+- Uses core's password/username policy (NFKC, 8–72 chars and bytes, uppercase + digit, common-password screen; canonical lowercase `[a-z0-9_.-]{3,30}` non-reserved usernames), canonical anti-enumeration responses for register, forgot-password, and resend-verification, and re-authentication (password or `confirm: true`) before account deletion.
 - Returns a generic `500 Internal server error` for unhandled errors, logs sanitized errors, and does not include internal error details in the response.
 
 What remains the host application's responsibility:
 
 - Serving the API over HTTPS and setting `cookies.secure` appropriately.
-- Configuring `trust proxy` when behind a proxy.
+- Configuring `trustProxy` (or `app.set('trust proxy', ...)`) when behind a proxy.
 - CORS. The package does not add a CORS middleware.
 - Helmet or other security headers. The package does not add helmet.
 - Storing `JWT_SECRET`, OAuth client secrets, database credentials, and SMTP credentials securely.
@@ -1047,11 +1126,10 @@ app.use(
   }),
 );
 
-// Trust the first proxy hop so audit IPs and rate limits see the client address.
-app.set('trust proxy', 1);
-
 const cred = await credExpress({
   // ... your config here
+  // Applies Express trust proxy for the router (or set it on the app directly).
+  trustProxy: 1
 });
 
 app.use('/api', cred);
@@ -1070,25 +1148,26 @@ The 10 KB default JSON body limit applies to the whole mounted router. Increase 
 
 - **ESM-only.** The build produces `dist/index.mjs` and `dist/index.d.mts`; `exports` has no `require` condition.
 - **Manual base path.** `basePath` is not derived from `req.baseUrl`. You must pass the mount path or use the default `/api`.
-- **Email links follow config.** Verification links use `${backendUrl}${basePath}/auth/verify-email/...`; Express derives `email.authPathPrefix` from `basePath` and rejects an explicitly mismatched value at startup. Reset links are built by core from `core.passwordResetPageUrl` (default `${clientUrl}/reset-password#token=...`).
+- **Email links follow config.** Verification links use `${backendUrl}${basePath}/auth/verify-email/...`; Express derives `email.authPathPrefix` from `basePath` and rejects an explicitly mismatched value at startup. Reset links are built by core from `core.passwordResetPageUrl` (default `${clientUrl}/reset-password#token=...`). Email is optional only when `core.requireEmailVerification` is `false`; in email-less mode the four email-dependent routes are not mounted.
 - **OAuth linking requires shared JWT secrets.** Signed link state is verified with `jwtSecret`, so every process serving callbacks must share the same secret.
 - **Reset page is host-owned.** The client page must read the token from `#token=...` and submit it in the body of `POST /auth/reset-password`.
 - **OAuth routes always exist.** A provider that is not configured redirects to `${clientUrl}/login?error={provider}_auth_failed` instead of returning 404.
 - **Database options are scoped.** For `{ uri }` and `{ connection }`, only those fields plus optional `mongooseOptions` (URI connections only) and `auditRetentionMs` are passed to `@cred-kit/mongo-storage`; unknown properties on the same object are ignored.
 - **No configurable OAuth scopes, endpoints, or timeout.** Google and GitHub use fixed endpoints, scopes, and a 10-second timeout.
-- **No CORS, helmet, or proxy configuration.** These are host responsibilities.
+- **No CORS or helmet.** These are host responsibilities; proxy trust is limited to the `trustProxy` option.
 - **No catch-all route.** Unmatched paths fall through to the host app's 404 handling.
 - **Audit logs depend on the audit adapter.** Without one, writes are dropped and the audit route returns `503`. Audit writes are fire-and-forget through a sequential queue bounded at 1000 pending events; excess events are dropped and stats are exposed by the adapter.
 - **No cross-collection transactions.** Refresh-token rotation claims the predecessor with an atomic single-document compare-and-set and then creates the successor; it does not use a MongoDB transaction across collections.
 - **No durable email outbox.** Reset-password delivery is scheduled asynchronously after the token is persisted and rolled back best-effort if the send rejects; there is no persistent retry queue. Notification emails are best-effort.
 - **Separate token and cookie lifetimes.** `core.accessTokenExpiry` and `cookies.accessTokenMaxAgeMs` are independent within startup validation, as are `core.refreshTokenTtlMs` and `cookies.refreshTokenMaxAgeMs`.
-- **JSON only.** The router mounts `express.json()` and `cookie-parser`; it does not mount a URL-encoded body parser.
-- **Health defaults to a liveness response.** Configure `health.check` to call your dependencies if you want the route to verify them; a rejected check returns `503`.
+- **JSON only.** The router mounts `express.json()` and its own strict cookie parser (no `cookie-parser` dependency); it does not mount a URL-encoded body parser.
+- **Health defaults to a readiness check.** For bundled storage/mail it pings `MongooseStorage.ping()` and calls `EmailService.verify()` with a 3-second timeout and 5-second result cache; supply `health.check` to override it, or `health.enabled: false` to remove the route. A failed check returns `503`.
+- **Production requires shared rate-limit state.** Without `rateLimitStoreFactory`, the in-memory store is per-process; production startup rejects this unless `dangerouslyAllowMemoryRateLimit` is set.
 - **Pre-1.0.** The public API may change between minor versions.
 
 ## Protecting your own routes
 
-`createAuthGuard` applies the same access-token verification and session-validity check the router uses to any host route. It reads the access-token cookie itself, so you do not need to mount `cookie-parser` first, and it sets `req.user` to the verified payload. You must supply either the `userDatabase` adapter or a custom `verifySession` callback.
+`createAuthGuard` applies the same access-token verification and session-validity check the router uses to any host route. It reads the access-token cookie itself (the adapter has no `cookie-parser` dependency), so you do not need any cookie middleware first, and it sets `req.user` to the verified payload. You must supply either the `userDatabase` adapter or a custom `verifySession` callback.
 
 ```ts
 import express from 'express';
@@ -1138,7 +1217,13 @@ import {
   resolveCredConfig,
   resolveCredRateLimits,
   createCoreAuthConfig,
-  defaultCredRateLimits
+  defaultCredRateLimits,
+  createCsrfProtection,
+  CSRF_COOKIE_NAME,
+  CSRF_HEADER_NAME,
+  createHealthLimiter,
+  createRateLimiter,
+  createRateLimiters
 } from '@cred-kit/express';
 ```
 
@@ -1159,9 +1244,11 @@ import type {
   CredCookieConfig,
   ResolvedCredCookieConfig,
   CredHealthConfig,
+  ResolvedCredHealthConfig,
   CredRateLimitRule,
   CredRateLimits,
   CredRateLimitsInput,
+  CredRateLimiters,
   CredRateLimitStoreFactory,
   CredSameSite,
   CredErrorLogger,
@@ -1217,6 +1304,14 @@ The package augments the global Express request type with `user?: JWTPayload`. U
 | `@cred-kit/express: "cookies.sameSite" cannot be "none" while "cookies.secure" is false` | Cross-site cookies without HTTPS                                      | Set `cookies.secure: true`                                             |
 | `@cred-kit/express: "database" must provide MongoDB options ...`                         | Empty or unrecognized database object                                 | Pass `{ uri }`, `{ connection }`, or `{ user, refreshToken }`          |
 | `@cred-kit/express: "email" must provide email service options ...`                      | Missing `EMAIL_FROM`/`BACKEND_URL` or adapter methods                 | Pass both options or a full `EmailAdapter`                             |
+| `@cred-kit/express: "email" is required when "core.requireEmailVerification" is true`    | Email omitted while verification is required                          | Provide `email` or set `core.requireEmailVerification: false`           |
+| Production error about HTTPS `clientUrl`/`backendUrl` or `passwordResetPageUrl`           | Plain `http` URL under `NODE_ENV=production`                          | Use `https` URLs (HTTP is allowed only for loopback outside production) |
+| Production error about `"cookies.secure"` or `"__Host-"` cookies                           | Insecure cookies or incompatible `__Host-` name/path/domain            | Enable secure cookies, unset `domain`, use `/` path, or use the explicit danger flag only for local testing |
+| Production error about `"rateLimitStoreFactory"`                                           | No shared limiter store in production                                  | Pass `rateLimitStoreFactory` or set `dangerouslyAllowMemoryRateLimit` for local testing |
+| Production error about `"cookies.domain"`                                                 | Parent-domain cookie in production                                     | Unset `domain` (recommended) or set `dangerouslyAllowParentDomainCookies` explicitly |
+| `400 Duplicate cookie names are not allowed`                                              | Request sent two cookies with the same name                            | Ensure one cookie per name across paths/domains                         |
+| `400 Please confirm account deletion` on social account deletion                          | Social account delete request omitted `confirm: true`                  | Send `{ "confirm": true }`                                             |
+| `400 Current password is incorrect` on `DELETE /profile/me`                               | Local account delete request omitted/wrong `password`                  | Send `{ "password": "<current password>" }`                            |
 | `401 Refresh token not found.` after login                                               | Refresh cookie is missing or scoped to another path                   | Make the mount path match `basePath`; check cookie domain and `secure` |
 | Startup error `"email.authPathPrefix" must match ... derived from "basePath"`            | Explicit `email.authPathPrefix` contradicts the mount path            | Remove it or set it to `${basePath}/auth`                             |
 | Verification link returns 404                                                             | `basePath` or `backendUrl` does not match the public URL              | Make `basePath` match `app.use(...)` and set the public `backendUrl`   |
@@ -1262,10 +1357,10 @@ Verified in this checkout:
 - `pnpm --filter @cred-kit/express build` passes and produces `dist/index.mjs` (about 71 kB) and `dist/index.d.mts` (about 16 kB).
 - `pnpm --filter @cred-kit/express typecheck` passes.
 - `pnpm --filter @cred-kit/express lint` passes.
-- `pnpm --filter @cred-kit/express test` passes: **99 tests across 7 files** (`auth`, `config`, `cookie.helper`, `guard`, `health`, `rate-limit`, `router`).
+- `pnpm --filter @cred-kit/express test` passes: **115 tests across 9 files** (`auth`, `config`, `cookie.helper`, `csrf`, `guard`, `health`, `optional-email`, `rate-limit`, `router`).
 - `pnpm --filter @cred-kit/express pack --dry-run` lists `dist/index.d.mts`, `dist/index.mjs`, `package.json`, and `README.md`.
 
-The tests are HTTP-level characterization tests built with Vitest and Supertest, plus focused config and cookie-helper unit suites. They mount the real router on an Express app with in-memory core adapter fakes, so no MongoDB or SMTP connection is required. Coverage includes registration and verification, resend, login and cookie attributes, refresh rotation/version checks, logout, password reset, CSRF/origin enforcement, request IDs, JSON body limits, `AuthError` and unknown-error mapping, router mounts and 404s, auth rate limiting, OAuth start/redirect/state/PKCE/link flows, the exported auth guard and session revocation checks, authenticated profile access, health route, rate-limit store factory, refresh-cookie encryption/key rotation, config validation, and security audit events.
+The tests are HTTP-level characterization tests built with Vitest and Supertest, plus focused config, cookie-helper, and CSRF unit suites. They mount the real router on an Express app with in-memory core adapter fakes, so no MongoDB or SMTP connection is required. Coverage includes neutral registration and async verification, resend, login and cookie attributes (`__Host-` names/paths), refresh rotation/version checks and grace, logout, password reset, signed/bound/rotating CSRF enforcement, duplicate-cookie rejection, origin enforcement, global no-store headers, request IDs, JSON body limits, `AuthError` and unknown-error mapping, router mounts and 404s, auth rate limiting, OAuth start/redirect/state/PKCE/link flows, the exported auth guard and session revocation checks, authenticated profile access and re-authenticated deletion, email-less mode, health route and default readiness check, rate-limit store factory, refresh-cookie encryption/key rotation, production config guards, `trustProxy` validation, and security audit events.
 
 Package scripts:
 
@@ -1283,8 +1378,8 @@ Package scripts:
 ## Related packages
 
 - `@cred-kit/core` — core authentication services and adapter interfaces used by this router.
-- `@cred-kit/mongo-storage` — MongoDB storage adapter constructed by default from `database` options.
-- `@cred-kit/smtp` — email adapter constructed by default from `email` options.
+- `@cred-kit/mongo-storage` — optional MongoDB storage adapter loaded dynamically when `database` uses MongoDB options.
+- `@cred-kit/smtp` — optional email adapter loaded dynamically when `email` uses service options.
 
 ## Contributing
 

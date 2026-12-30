@@ -40,10 +40,17 @@ const emailOptions = (
 ): EmailSendOptions | undefined =>
   requestId ? { idempotencyKey: `${requestId}:${operation}` } : undefined;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export async function getProfile(
   context: { userId: string },
   deps: { userDatabase: UserDatabaseAdapter }
 ): Promise<PublicUser> {
+  assertUserAdapterContract(deps.userDatabase);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
   const user = await deps.userDatabase.findOne({ id: context.userId });
   if (!user) {
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
@@ -66,7 +73,19 @@ export async function updatePassword(
 ): Promise<PublicUser> {
   const cfg = resolveConfig(config);
   const audit = createAuditLogger(context, deps);
-  const user = await deps.userDatabase.findOne({ id: context.userId });
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const body = isRecord(input) ? input : null;
+  if (!body || typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+    audit({
+      action: 'password_change',
+      status: 'failure',
+      metadata: { reason: 'Invalid request body' }
+    });
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const user = await deps.userDatabase.findOne({ id: context.userId }, { includeSensitive: true });
 
   if (!user) {
     audit({
@@ -92,8 +111,8 @@ export async function updatePassword(
     );
   }
 
-  const currentPassword = normalizePassword(input.currentPassword);
-  const newPassword = normalizePassword(input.newPassword);
+  const currentPassword = normalizePassword(body.currentPassword);
+  const newPassword = normalizePassword(body.newPassword);
   const passwordIssue = validatePasswordPolicy(newPassword);
   if (passwordIssue) {
     audit({
@@ -192,6 +211,13 @@ export async function updateProfile(
   }
 ): Promise<PublicUser> {
   const audit = createAuditLogger(context, deps);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const body = isRecord(input) ? input : null;
+  if (!body) {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
   const user = await deps.userDatabase.findOne({ id: context.userId });
   if (!user) {
     audit({
@@ -204,8 +230,11 @@ export async function updateProfile(
   }
 
   const updates: Partial<User> = {};
-  if (input.username !== undefined) {
-    const username = normalizeUsername(input.username);
+  if (body.username !== undefined) {
+    if (typeof body.username !== 'string') {
+      throw new AuthError('INVALID_USERNAME', 'Username is not allowed', 400);
+    }
+    const username = normalizeUsername(body.username);
     if (!isValidUsername(username)) {
       audit({
         user: user.id,
@@ -217,9 +246,24 @@ export async function updateProfile(
     }
     updates.username = username;
   }
-  if (input.bio !== undefined) updates.bio = input.bio;
-  if (input.phoneNumber !== undefined) updates.phoneNumber = input.phoneNumber;
-  if (input.gender !== undefined) updates.gender = input.gender;
+  if (body.bio !== undefined) {
+    if (typeof body.bio !== 'string' || body.bio.length > 200) {
+      throw new AuthError('INVALID_PROFILE', 'Invalid bio', 400);
+    }
+    updates.bio = body.bio;
+  }
+  if (body.phoneNumber !== undefined) {
+    if (typeof body.phoneNumber !== 'string' || body.phoneNumber.length > 32) {
+      throw new AuthError('INVALID_PROFILE', 'Invalid phone number', 400);
+    }
+    updates.phoneNumber = body.phoneNumber;
+  }
+  if (body.gender !== undefined) {
+    if (body.gender !== 'male' && body.gender !== 'female' && body.gender !== 'other') {
+      throw new AuthError('INVALID_PROFILE', 'Invalid gender', 400);
+    }
+    updates.gender = body.gender;
+  }
 
   let updatedUser: User;
   try {
@@ -248,7 +292,7 @@ export async function updateProfile(
 }
 
 export async function deleteAccount(
-  context: { userId: string } & AuthContext,
+  context: { userId: string; password?: string; confirm?: boolean } & AuthContext,
   deps: {
     userDatabase: UserDatabaseAdapter;
     refreshTokenDatabase: RefreshTokenDatabaseAdapter;
@@ -258,13 +302,45 @@ export async function deleteAccount(
   }
 ): Promise<void> {
   const audit = createAuditLogger(context, deps);
-  const user = await deps.userDatabase.findOne({ id: context.userId });
+  assertUserAdapterContract(deps.userDatabase);
+  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  if (!isRecord(context) || typeof context.userId !== 'string' || context.userId.trim() === '') {
+    throw new AuthError('INVALID_REQUEST', 'Invalid request body', 400);
+  }
+  const user = await deps.userDatabase.findOne({ id: context.userId }, { includeSensitive: true });
   if (!user) {
     throw new AuthError('USER_NOT_FOUND', 'User not found', 404);
   }
 
-  assertUserAdapterContract(deps.userDatabase);
-  assertRefreshTokenAdapterContract(deps.refreshTokenDatabase);
+  // Deleting an account is destructive and must require re-authentication:
+  // the current password for local accounts, or an explicit confirmation for
+  // accounts that have no password (social-only).
+  if (user.provider === 'local') {
+    const password =
+      typeof context.password === 'string' ? normalizePassword(context.password) : '';
+    const tooLong =
+      password.length > PASSWORD_MAX_LENGTH ||
+      Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_LENGTH;
+    const valid =
+      !tooLong && password.length > 0 && (await bcrypt.compare(password, user.password || ''));
+    if (!valid) {
+      audit({
+        user: user.id,
+        action: 'account_deletion',
+        status: 'failure',
+        metadata: { reason: 'Incorrect current password' }
+      });
+      throw new AuthError('INVALID_CURRENT_PASSWORD', 'Current password is incorrect', 400);
+    }
+  } else if (context.confirm !== true) {
+    audit({
+      user: user.id,
+      action: 'account_deletion',
+      status: 'failure',
+      metadata: { reason: 'Deletion confirmation required' }
+    });
+    throw new AuthError('CONFIRMATION_REQUIRED', 'Please confirm account deletion', 400);
+  }
 
   // Removing the user first immediately invalidates access and refresh
   // tokens (both guards and refresh load the user). Token cleanup is best

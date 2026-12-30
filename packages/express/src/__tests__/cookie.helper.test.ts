@@ -10,6 +10,8 @@ import {
   clearOAuthVerifierCookie,
   readRefreshTokenCookie,
   setAuthCookies,
+  oauthStateCookieName,
+  oauthVerifierCookieName,
   setOAuthStateCookie,
   setOAuthVerifierCookie
 } from '../helpers/cookie.helper.js';
@@ -85,6 +87,9 @@ describe('auth cookies', () => {
   it('sets access and encrypted refresh cookies using the configured policy', () => {
     const config = makeConfig({
       cookies: {
+        accessTokenName: 'token',
+        refreshTokenName: 'refreshToken',
+        csrfTokenName: 'csrfToken',
         secure: true,
         sameSite: 'lax',
         domain: '.example.com',
@@ -184,6 +189,9 @@ describe('auth cookies', () => {
   it('clears both cookies with the same paths and options used to set them', () => {
     const config = makeConfig({
       cookies: {
+        accessTokenName: 'token',
+        refreshTokenName: 'refreshToken',
+        csrfTokenName: 'csrfToken',
         secure: true,
         domain: '.example.com',
         accessTokenPath: '/custom'
@@ -241,41 +249,54 @@ describe('OAuth cookies', () => {
     clearOAuthStateCookie(res, config);
     clearOAuthVerifierCookie(res, config);
 
+    expect(oauthStateCookieName(config)).toBe(`__Host-${OAUTH_STATE_COOKIE}`);
+    expect(oauthVerifierCookieName(config)).toBe(`__Host-${OAUTH_CODE_VERIFIER_COOKIE}`);
     expect(set).toEqual([
       {
-        name: OAUTH_STATE_COOKIE,
+        name: `__Host-${OAUTH_STATE_COOKIE}`,
         value: 'state-value',
         options: {
           httpOnly: true,
           secure: true,
           sameSite: 'lax',
-          path: '/api/auth',
+          path: '/',
           maxAge: OAUTH_STATE_TTL_MS
         }
       },
       {
-        name: OAUTH_CODE_VERIFIER_COOKIE,
+        name: `__Host-${OAUTH_CODE_VERIFIER_COOKIE}`,
         value: 'verifier-value',
         options: {
           httpOnly: true,
           secure: true,
           sameSite: 'lax',
-          path: '/api/auth',
+          path: '/',
           maxAge: OAUTH_STATE_TTL_MS
         }
       }
     ]);
     expect(cleared).toEqual([
       {
-        name: OAUTH_STATE_COOKIE,
+        name: `__Host-${OAUTH_STATE_COOKIE}`,
         value: '',
-        options: { httpOnly: true, secure: true, sameSite: 'lax', path: '/api/auth' }
+        options: { httpOnly: true, secure: true, sameSite: 'lax', path: '/' }
       },
       {
-        name: OAUTH_CODE_VERIFIER_COOKIE,
+        name: `__Host-${OAUTH_CODE_VERIFIER_COOKIE}`,
         value: '',
-        options: { httpOnly: true, secure: true, sameSite: 'lax', path: '/api/auth' }
+        options: { httpOnly: true, secure: true, sameSite: 'lax', path: '/' }
       }
     ]);
+  });
+
+  it('uses __Host- names and root paths for secure auth cookies by default', () => {
+    const config = makeConfig({ cookies: { secure: true } });
+    const { res, set } = makeResponse();
+
+    setAuthCookies(res, { accessToken: 'a', refreshToken: 'r' }, config);
+
+    expect(set.map((cookie) => cookie.name)).toEqual(['__Host-token', '__Host-refreshToken']);
+    expect(set[0].options).toMatchObject({ path: '/', secure: true });
+    expect(set[1].options).toMatchObject({ path: '/', secure: true });
   });
 });

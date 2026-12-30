@@ -170,6 +170,33 @@ describe('emailService', () => {
     service.close();
   });
 
+  it('opens the provider circuit after repeated send failures', async () => {
+    const harness = createFetchHarness([
+      jsonResponse({ message: 'provider down' }, { status: 500 })
+    ]);
+    const service = await emailService({
+      ...baseOptions,
+      RESEND_API_KEY: 're_key',
+      retry: { maxAttempts: 1 },
+      circuitBreaker: { failureThreshold: 1, cooldownMs: 60_000 },
+      fetchImpl: harness.fetchImpl,
+      sleep: harness.sleep
+    });
+
+    await expect(
+      service.EMAIL.sendEmailVerification('user@example.com', 'raw-token')
+    ).rejects.toThrow(/failed to send/);
+
+    const error = await service.EMAIL.sendEmailVerification('user@example.com', 'raw-token').catch(
+      (caught: unknown) => caught
+    );
+
+    expect((error as Error).message).toContain('failed to send');
+    expect(((error as Error).cause as Error).message).toContain('temporarily paused');
+    expect(harness.calls).toHaveLength(1);
+    service.close();
+  });
+
   it('propagates provider failures from the adapter with the cause preserved', async () => {
     const harness = createFetchHarness([
       jsonResponse({ message: 'invalid from address' }, { status: 422 })
