@@ -7,7 +7,8 @@
       "enabled": true,
       "oauth": false,
       "headers": {
-        "Authorization": "Bearer {file:C:/Users/nehan/.config/opencode/github_pat.txt}"
+        "Authorization": "Bearer {file:C:/Users/nehan/.config/opencode/github_pat.txt}",
+        "X-MCP-Toolsets": "context,repos,issues,pull_requests,users,dependabot"
       }
     }
   }
