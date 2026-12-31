@@ -1,5 +1,11 @@
 # @cred-kit/express
 
+## 0.4.1
+
+### Patch Changes
+
+- [#57](https://github.com/NehanAhmed/cred-kit/pull/57) [`9f3a88d`](https://github.com/NehanAhmed/cred-kit/commit/9f3a88dcfd8b84a70476186e09e7218e961af6df) Thanks [@NehanAhmed](https://github.com/NehanAhmed)! - Require `mongoose` `^9.14.1` so the MongoDB Node.js driver resolves to a patched release.
+
 ## 0.4.0
 
 ### Minor Changes
