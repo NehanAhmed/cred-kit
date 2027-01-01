@@ -1,6 +1,6 @@
 {
   "name": "@cred-kit/adapter-conformance",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reusable conformance suite for @cred-kit/core user and refresh-token storage adapters: atomic compare-and-set, query operators, duplicate-key translation, and safe deletion.",
   "keywords": [
     "cred-kit",

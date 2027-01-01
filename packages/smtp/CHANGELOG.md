@@ -1,5 +1,13 @@
 # @cred-kit/smtp
 
+## 0.4.1
+
+### Patch Changes
+
+- [#63](https://github.com/NehanAhmed/cred-kit/pull/63) [`1669692`](https://github.com/NehanAhmed/cred-kit/commit/16696928c19824718b8dfc05aaacdb246ba90a63) Thanks [@NehanAhmed](https://github.com/NehanAhmed)! - Require patched `cross-spawn`, `follow-redirects`, and `js-yaml` versions through the workspace overrides to clear high-severity advisories.
+- Updated dependencies [[`1669692`](https://github.com/NehanAhmed/cred-kit/commit/16696928c19824718b8dfc05aaacdb246ba90a63)]:
+  - @cred-kit/core@0.3.1
+
 ## 0.4.0
 
 ### Minor Changes

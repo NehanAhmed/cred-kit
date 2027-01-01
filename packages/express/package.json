@@ -1,6 +1,6 @@
 {
   "name": "@cred-kit/express",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Express 5 adapter for cred-kit: mount one router to expose registration, login, OAuth, profile, and audit endpoints backed by @cred-kit/core.",
   "keywords": [
     "cred-kit",
