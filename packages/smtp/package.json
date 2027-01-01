@@ -1,6 +1,6 @@
 {
   "name": "@cred-kit/smtp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "SMTP (Nodemailer) and Resend email adapter for cred-kit authentication flows.",
   "keywords": [
     "cred-kit",

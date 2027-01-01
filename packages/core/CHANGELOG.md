@@ -1,5 +1,11 @@
 # @cred-kit/core
 
+## 0.3.1
+
+### Patch Changes
+
+- [#63](https://github.com/NehanAhmed/cred-kit/pull/63) [`1669692`](https://github.com/NehanAhmed/cred-kit/commit/16696928c19824718b8dfc05aaacdb246ba90a63) Thanks [@NehanAhmed](https://github.com/NehanAhmed)! - Require patched `cross-spawn`, `follow-redirects`, and `js-yaml` versions through the workspace overrides to clear high-severity advisories.
+
 ## 0.3.0
 
 ### Minor Changes
